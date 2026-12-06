@@ -1,0 +1,21 @@
+# Local development services. Start with:  docker compose up -d
+# Phase 0 runs only Postgres. The scanner image (Phase 2) runs as one-off containers, not here.
+services:
+  postgres:
+    # Pinned to major version 16 (TECH_STACK_DECISIONS D-05). Pin to a digest before production.
+    image: postgres:16
+    environment:
+      POSTGRES_DB: prism
+      POSTGRES_USER: prism
+      POSTGRES_PASSWORD: ${PRISM_POSTGRES_PASSWORD:?set PRISM_POSTGRES_PASSWORD in .env}
+    ports:
+      # Bound to localhost only: the database is not reachable from your network.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Persistent data on the D: drive (PRISM_POSTGRES_DATA_DIR in .env, default below).
+      - ${PRISM_POSTGRES_DATA_DIR:-D:/PRISM/data/postgres}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prism -d prism"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

@@ -1,0 +1,68 @@
+"""Logging setup with secret scrubbing (SECURITY_THREAT_MODEL TH-07).
+
+Every log line, including exception tracebacks, passes through ``scrub()`` before it is
+written. This is a safety net, not permission to log secrets: code should still never pass
+tokens or keys to a logger.
+"""
+
+import logging
+import re
+import sys
+
+REDACTED = "[REDACTED]"
+
+# Each entry is (pattern, replacement). Keep patterns specific enough not to mangle ordinary
+# text; tests in tests/test_logging_scrub.py pin the expected behaviour.
+_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # GitHub tokens: personal (ghp_), OAuth (gho_), user-to-server (ghu_),
+    # installation/server-to-server (ghs_), refresh (ghr_), fine-grained PATs (github_pat_).
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), REDACTED),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), REDACTED),
+    # Anthropic API keys.
+    (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{10,}"), REDACTED),
+    # Authorization headers. The token is removed but the scheme name stays.
+    (re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9\-._~+/]+=*"), REDACTED),
+    (re.compile(r"(?i)(?<=\btoken )[A-Za-z0-9\-._~+/]{20,}=*"), REDACTED),
+    # Passwords embedded in URLs: scheme://user:password@host. The username is kept so the
+    # log is still useful.
+    (re.compile(r"(?<=://)([^:/@\s]+):[^@/\s]+(?=@)"), rf"\1:{REDACTED}"),
+    # PEM private key blocks, such as the GitHub App private key.
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+        REDACTED,
+    ),
+]
+
+
+def scrub(text: str) -> str:
+    """Return ``text`` with known secret formats replaced by ``[REDACTED]``."""
+    for pattern, replacement in _SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+class ScrubbingFormatter(logging.Formatter):
+    """Formats a record as usual, then scrubs the final string, tracebacks included."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return scrub(super().format(record))
+
+
+def configure_logging(level: str = "INFO") -> None:
+    """Send all logging, including uvicorn's, through one scrubbing handler on stderr."""
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(ScrubbingFormatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s"))
+
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.addHandler(handler)
+    root.setLevel(level)
+
+    # uvicorn installs its own handlers; remove them so its records reach the root handler.
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        uv_logger = logging.getLogger(name)
+        uv_logger.handlers.clear()
+        uv_logger.propagate = True

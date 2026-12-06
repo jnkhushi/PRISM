@@ -1,0 +1,16 @@
+# PRISM architecture documents
+
+Status: **APPROVED as written (2026-12-07).** Implementation starts at Phase 0. Open items still to settle are in [DEVELOPMENT_ROADMAP.md §8](DEVELOPMENT_ROADMAP.md).
+
+Read them in this order:
+
+1. [PROJECT_VISION.md](PROJECT_VISION.md): the problem, the principles, and what PRISM does not do
+2. [REQUIREMENTS.md](REQUIREMENTS.md): requirements split into MVP, V1 and FUTURE
+3. [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md): components, trust boundaries, failure handling and **answers to the 10 critical questions**
+4. [AGENT_ARCHITECTURE.md](AGENT_ARCHITECTURE.md): agent contracts and the verification protocol
+5. [SECURITY_THREAT_MODEL.md](SECURITY_THREAT_MODEL.md)
+6. [DATA_MODEL.md](DATA_MODEL.md)
+7. [API_DESIGN.md](API_DESIGN.md)
+8. [EVALUATION_PLAN.md](EVALUATION_PLAN.md)
+9. [TECH_STACK_DECISIONS.md](TECH_STACK_DECISIONS.md): one decision record per technology choice
+10. [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md): phases, risks, what's left out of the MVP, and **the decisions that need approval**

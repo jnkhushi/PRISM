@@ -1,0 +1,38 @@
+# Git hooks run on every commit. Install once with:  uv run pre-commit install
+# Run on everything manually with:                  uv run pre-commit run --all-files
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: detect-private-key
+        # This test builds a fake PEM block on purpose, to check that logs redact keys.
+        exclude: ^tests/test_logging_scrub\.py$
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: ["--markdown-linebreak-ext=md"]
+
+  # Local hooks use the project's own pinned tool versions (from uv.lock), so pre-commit
+  # downloads nothing extra for them.
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --force-exclude
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format --check
+        entry: uv run ruff format --check --force-exclude
+        language: system
+        types: [python]
+      - id: mypy
+        name: mypy
+        entry: uv run mypy src tests migrations
+        language: system
+        types: [python]
+        pass_filenames: false

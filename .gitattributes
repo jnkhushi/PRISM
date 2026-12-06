@@ -1,0 +1,6 @@
+# Store text files with LF line endings in the repository (Windows checkouts may still use CRLF).
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.ico binary

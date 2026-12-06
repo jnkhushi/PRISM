@@ -1,0 +1,56 @@
+[project]
+name = "prism"
+version = "0.1.0"
+description = "PRISM: evidence-verified security auditing for GitHub Pull Requests"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "fastapi>=0.165.2",
+    "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.9",
+    "pydantic-settings>=2.16.4",
+    "sqlalchemy>=2.1.10",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[project.scripts]
+prism-api = "prism.api.main:run"
+
+[build-system]
+requires = ["uv_build>=0.11.28,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.0",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+# The design docs contain illustrative Python snippets; ruff should not lint or reformat them.
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+# E/F: errors, I: import order, B: likely bugs, UP: modern syntax, S: security (bandit rules)
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# assert is how pytest works; S105/S106 flag the fake secrets the scrubbing tests use on purpose
+"tests/**" = ["S101", "S105", "S106"]
+# Every migration imports op and sa from the template, even when a revision doesn't use them.
+"migrations/versions/**" = ["F401"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+# Lenient to start (TECH_STACK_DECISIONS D-17); tighten as the codebase grows.
+python_version = "3.14"
+check_untyped_defs = true
+warn_unused_ignores = true
