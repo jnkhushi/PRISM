@@ -16,9 +16,8 @@ __pycache__/
 dist/
 build/
 
-# Frontend
+# Node (not used since D-14 changed to Streamlit; kept so stray installs are never committed)
 node_modules/
-frontend/dist/
 
 # Audit workspaces (repository snapshots must never be committed)
 workspaces/

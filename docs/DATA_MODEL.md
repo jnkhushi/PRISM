@@ -43,7 +43,9 @@ erDiagram
 
 **github_user_tokens** — `user_id` (PK/FK), `access_token_enc` (bytea, AES-GCM), `refresh_token_enc`, `access_expires_at`, `refresh_expires_at`, `key_version`. Never returned by any API.
 
-**sessions** — `id` (random 256-bit, stored as SHA-256 hash), `user_id`, `created_at`, `last_seen_at`, `expires_at`, `csrf_token_hash`, `revoked_at`.
+**sessions** — `id` (random 256-bit, stored as SHA-256 hash), `user_id`, `created_at`, `last_seen_at`, `expires_at`, `revoked_at`. The CSRF token is not stored: it is derived as HMAC-SHA256(`PRISM_SESSION_SECRET`, session ID), so it needs no column (changed 2026-12-07 from `csrf_token_hash`).
+
+**oauth_login_states** — `state_hash` (SHA-256 of the random `state`, PK), `code_verifier` (PKCE), `created_at`, `expires_at` (10 min). Single use: deleted when the callback consumes it. The raw `state` is also held in a short-lived HttpOnly cookie, binding the login to the browser that started it.
 
 **installations** — `id`, `github_installation_id` (unique), `account_login`, `account_type` (User/Organization), `permissions` (jsonb snapshot), `suspended_at`, `created_at`.
 

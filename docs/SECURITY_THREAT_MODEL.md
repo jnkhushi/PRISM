@@ -92,6 +92,13 @@ Limits we accept: model-level defences are probabilistic. The architecture's gua
 - **Authorization model:** `can_view(user, repo)` ⇔ GitHub reports the repo in the user's accessible installations. Cached in `repo_access` with 10-min TTL. Every audit/finding/report endpoint calls `can_view` on the owning repo. Publishing additionally requires the user to have push/triage-level access on GitHub (checked via the collaborator permission endpoint) — so read-only collaborators can't post as PRISM.
 - **Installation tokens:** minted in the worker per audit, scoped with `repositories=[repo]` and the minimal permission set, discarded at audit end.
 
+### 5.1 Streamlit UI rules (added 2026-12-07, D-14)
+
+- The Streamlit server never holds GitHub tokens, the App key or database credentials. It holds only each viewer's PRISM session cookie value, in memory, to forward to the API.
+- `unsafe_allow_html=True` / `st.html` only for PRISM's own static CSS and layout markup. Repository-derived and LLM-derived text is always rendered with escaping elements.
+- Demo deployments (Community Cloud) show a persistent "DEMO DATA" label and never process private repositories.
+- The OAuth callback redirects only to the configured UI URL, never to a URL taken from the request (no open redirect).
+
 ## 6. Audit logging
 
 Append-only `audit_log` rows for: login/logout, failed login, audit created/cancelled, publish requested/confirmed/failed, triage decisions, repo opt-in changes, retention purges, admin actions. Fields: timestamp, actor user ID, action, target type/ID, IP (truncated), user agent hash, outcome, metadata (no secrets, no code). Separate from application logs.

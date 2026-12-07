@@ -18,4 +18,4 @@ Read them in this order:
 Working documents (not part of the approved set):
 
 - [P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md): scanner licence decision (O2, closed) and Anthropic data terms (O3, pending your approval)
-- [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md): proposed switch from React to Streamlit (pending your approval)
+- [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md): switch from React to a Streamlit thin client (Option B approved 2026-12-07; ZIP upload deferred)

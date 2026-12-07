@@ -112,6 +112,7 @@ Each requirement has an ID, a priority, and a phase:
 | NFR-SEC-5 | All user-facing rendering of repository-derived text is escaped/sanitized (no raw HTML from Markdown). | MVP |
 | NFR-SEC-6 | Append-only audit log of security-relevant actions (login, audit start, publish, triage, settings change). | MVP |
 | NFR-SEC-7 | Per-repository opt-in acknowledgement before code is sent to an external LLM provider. | MVP |
+| NFR-SEC-9 | Streamlit UI: HTML rendering (`unsafe_allow_html`, `st.html`) is used only for PRISM's own static markup, never for repository- or LLM-derived text. Demo deployments are persistently labelled and never process private repositories. (Added 2026-12-07 with D-14.) | MVP |
 | NFR-SEC-8 | LLM calls are disabled unless `PRISM_LLM_ENABLED=true` (default `false`). Until the provider data terms (O3) are approved, no real private-repository code may be sent to any LLM API, in development, tests or evaluation. Tests use recorded/fake responses. | MVP (switch exists in config from Phase 0; enforced by the LLM client in Phase 4) |
 
 ### 2.2 Reliability

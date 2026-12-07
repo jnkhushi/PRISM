@@ -23,7 +23,7 @@ REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/ap
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/auth/github/login` | Starts GitHub user authorization; sets pre-login `state` cookie; 302 to GitHub |
-| GET | `/api/auth/github/callback?code&state` | Validates `state`, exchanges code, upserts user, creates session, 302 to SPA |
+| GET | `/api/auth/github/callback?code&state` | Validates `state`, exchanges code, upserts user, creates session, 302 to the UI (fixed URL from settings, never from the request) |
 | POST | `/api/auth/logout` | Revokes session |
 | GET | `/api/me` | `{ user, csrf_token }` |
 
@@ -70,7 +70,7 @@ REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/ap
 ```
 *(Numbers are placeholders showing shape.)*
 
-SSE event format:
+SSE event format (optional since D-14 changed; the Streamlit UI polls `GET /api/audits/{id}` and the events list instead):
 ```
 id: 1834
 event: agent_status

@@ -29,12 +29,12 @@ uv run pre-commit install          # git hooks (first time only)
 uv run prism-api                   # API on http://127.0.0.1:8000/api/health
 ```
 
-In a second terminal:
+The UI is a Streamlit thin client of the API (TECH_STACK D-14, approved 2026-12-07). It arrives later in Phase 1; the earlier React scaffold was removed.
+
+Tests that need Postgres use a separate `prism_test` database (`PRISM_TEST_DATABASE_URL`). Create it once:
 
 ```powershell
-cd frontend
-npm install                        # first time only
-npm run dev                        # UI on http://127.0.0.1:5173 (proxies /api to the backend)
+docker compose exec postgres createdb -U prism prism_test
 ```
 
 Use `127.0.0.1` rather than `localhost`: on Windows, `localhost` tries IPv6 first, and Docker publishes Postgres on IPv4 only, so connections stall.
@@ -47,15 +47,13 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests migrations
 uv run pre-commit run --all-files
-cd frontend; npm run lint; npm run build
 ```
 
 ## Layout
 
 ```
-src/prism/      backend package (api, core, db; the other modules arrive in later phases)
+src/prism/      engine and API package (api, core, db, github; more modules arrive in later phases)
 migrations/     Alembic database migrations
 tests/          pytest tests
-frontend/       React + TypeScript + Vite
 docs/           architecture and decision documents
 ```

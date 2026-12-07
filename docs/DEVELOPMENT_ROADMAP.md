@@ -60,7 +60,7 @@ gantt
 | pre-commit hooks | ✅ Done | pre-commit-hooks v6.0.0 + local ruff/mypy hooks |
 | Vite + React + TypeScript frontend | ✅ Done | create-vite 9.4.0 starter; one status page that calls `/api/health` through the Vite proxy. No product UI yet (Phase 1). |
 | Exit check on Windows (compose + API + `npm run dev`) | ✅ Done | Browser showed "API reachable (version 0.1.0)" through the proxy |
-| Component library choice (D-14) | ⏳ Deferred to P1 | Chosen when the first real screens are built |
+| Component library choice (D-14) | Superseded | D-14 changed to Streamlit on 2026-12-07 |
 
 **Phase 0 environment and scaffolding are complete.** Still pending: O3 (data terms) and the final O1 values. Neither blocks Phase 1. Both block Phase 4.
 
@@ -68,7 +68,7 @@ gantt
 - Register GitHub App (read-only permissions). App JWT → installation token minting.
 - User login (OAuth web flow, `state`), server-side sessions, CSRF.
 - `repo_access` authorization + negative tests.
-- UI: login → installations → repos → open PRs → PR detail (changed files).
+- UI (Streamlit, D-14): login → installations → repos → open PRs → PR detail (changed files).
 - **Exit:** a user sees only their accessible repos/PRs; authz tests pass.
 
 #### P1 status (updated 2026-12-07)
@@ -80,9 +80,10 @@ gantt
 | Identity tables + migration `f76533b05407` | ✅ Done | users, installations, repositories, repo_access. Applied to the dev database. |
 | `repo_access` authorization + negative tests (`prism/api/authz.py`) | ✅ Done | 26 Postgres-backed tests |
 | Register the GitHub App | ⛔ Blocked: needs your GitHub account | Read-only permissions (D-04) |
-| User sign-in (OAuth + PKCE), sessions, CSRF | ⏳ Pending your approval | Shape depends on the UI decision ([PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md)) |
+| User sign-in (OAuth + PKCE), sessions, CSRF | 🔄 In progress | FastAPI side, per D-14 Option B |
 | GitHub read client (installations, repos, PRs, changed files) | ⏳ Not started | UI-independent; next after sign-in design is settled |
-| UI pages | ⏳ Pending your approval | React (approved) vs Streamlit (proposed) |
+| UI pages (Streamlit: sign-in → installations → repos → PRs → PR detail) | ⏳ Not started | Approved (D-14); after the read client |
+| Remove React scaffold | ✅ Done | Recoverable from commit `7188010` |
 
 ### P2 — Scanner pipeline = Baseline A (2–3 weeks)
 - Job queue (Postgres, leases, reaper), worker process, audit state machine, SSE events.
@@ -146,7 +147,7 @@ gantt
 | Specialised agent prompts | Medium | Iterative tuning against dev set |
 | Verifier + verdict rules | High | Core logic; needs exhaustive tests |
 | Dedupe | Medium | Heuristics + tests |
-| Frontend | Medium | Several views + SSE + diff display |
+| Frontend (Streamlit) | Medium | Several pages, polling, evidence display, custom styling |
 | Evaluation dataset | High | Manual labelling, data cleaning |
 | Evaluation statistics | Medium | Standard methods, careful implementation |
 
@@ -207,6 +208,7 @@ gantt
 | 9 | Deployment target: single Linux VM + Docker Compose (D-18) | Approve; you choose the provider |
 | 10 | Retention defaults: snapshots deleted immediately, LLM payloads 30 days, audit log 1 year | Approve or adjust |
 | 11 | Evaluation dataset sources and who labels (one labeller ⇒ disclosed limitation) | Your call |
+| 12 | UI framework: React SPA → Streamlit thin client over the API (D-14) | **Approved 2026-12-07 (Option B)**; ZIP upload deferred |
 | 12 | Python-only scope for MVP LLM analysis | Approve |
 
 **Approval record (2026-12-07):** the architecture was approved as written. Where the table above gives a recommendation, that recommendation is the decision. Concretely: Docker Desktop/WSL2 required; explicit orchestration; Postgres queue; Anthropic with Claude Opus 5.5 for every agent (no model tiering unless the evaluation later justifies it and it is re-approved); per-repo LLM opt-in; publishing deferred to V1 using a single GitHub App; single Linux VM deployment; retention defaults as listed; Python-only MVP.

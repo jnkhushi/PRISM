@@ -32,9 +32,9 @@ class Settings(BaseSettings):
     # fixtures drop and recreate every table in it. Unset = those tests are skipped.
     test_database_url: SecretStr | None = None
 
-    # Origins allowed to call the API directly from a browser. In development the Vite server
-    # proxies /api, so the browser normally makes same-origin requests and CORS is not used.
-    cors_origins: list[str] = Field(default_factory=lambda: ["http://127.0.0.1:5173"])
+    # Origins allowed to call the API from browser JavaScript. Empty: the Streamlit UI calls the
+    # API from its server, and browsers only reach the API by top-level navigation (sign-in).
+    cors_origins: list[str] = Field(default_factory=list)
 
     # Budget caps (DEVELOPMENT_ROADMAP open item O1). PROVISIONAL values approved for development
     # only, not final. Do not raise them without the project owner's explicit approval.

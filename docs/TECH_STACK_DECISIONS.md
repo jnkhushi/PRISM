@@ -22,8 +22,8 @@ Each decision uses the same format: **Proposal · Why · Alternatives considered
 | D-11 | Secrets scanner | Gitleaks |
 | D-12 | LLM access | Anthropic SDK behind a thin `LLMClient` interface |
 | D-13 | Models | Claude Opus 5.5 default; tiering is your decision |
-| D-14 | Frontend | React + TypeScript + Vite, TanStack Query, no SSR framework |
-| D-15 | Live progress | Server-Sent Events |
+| D-14 | Frontend | **Streamlit thin client** over the FastAPI API (changed 2026-12-07; was React + Vite) |
+| D-15 | Live progress | UI polls the API (`st.fragment(run_every=…)`); SSE endpoint optional (changed 2026-12-07) |
 | D-16 | Context retrieval | Deterministic (diff + Python `ast` + symbol search). No vector DB. |
 | D-17 | Python tooling | `uv`, `ruff`, `pytest`, `mypy` (lenient) |
 | D-18 | Deployment | Single Linux VM with Docker Compose + managed Postgres |
@@ -155,7 +155,18 @@ Each decision uses the same format: **Proposal · Why · Alternatives considered
 - **Independence note:** Using the *same* model for investigator and verifier does not give statistical independence. PRISM's independence comes from **information separation and adversarial framing** (the verifier sees fresh code evidence, not the investigator's reasoning, and is instructed to refute) plus **deterministic checks**. A cross-model verifier is an evaluation ablation (V1), not an MVP requirement.
 - **Risks:** Prices and model line-ups change; all costs in reports are computed from the ledger's recorded token counts × the price table version stored with each audit.
 
-## D-14 — React + TypeScript + Vite
+## D-14 — Frontend: Streamlit thin client (changed 2026-12-07)
+
+- **Decision:** Option B of [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md), approved 2026-12-07. The UI is a Streamlit app in its own package, `prism_ui/`, run as a third process beside `prism-api` and `prism-worker`.
+- **Boundary:** `prism_ui` talks to the engine only through the FastAPI API over HTTP, using a small typed client and the API's Pydantic response models. It never imports `prism.db`, `prism.github`, `prism.scanners`, `prism.agents` or `prism.llm`; a test enforces this. Business logic stays out of page files.
+- **Sign-in:** FastAPI keeps GitHub sign-in, sessions and CSRF. Same origin in production (Caddy: `/api` → FastAPI, `/` → Streamlit). The browser holds the HttpOnly session cookie; the Streamlit server reads it with `st.context.cookies` and forwards it to the API.
+- **Hosting:** the real product is self-hosted (D-18). Streamlit Community Cloud runs only a clearly labelled demo (demo data or public repositories), because it cannot run the scanner sandbox, the worker or Postgres.
+- **Why:** owner preference for Streamlit; keeps the engine framework-independent.
+- **Disadvantages:** less control over motion and interaction than React; every interaction reruns the page script; one extra process.
+- **Risks:** XSS via `unsafe_allow_html`. Rule: only PRISM's own static CSS/markup may use it; repository-derived or LLM text is rendered with escaping elements (`st.code`, `st.text`, `st.markdown` without HTML).
+- **ZIP upload** (from the new UI brief) is not part of this decision. It stays deferred; see PROPOSAL §5.
+
+### Superseded: React + TypeScript + Vite (approved 2026-12-07, replaced the same day)
 
 - **Proposal:** SPA built with Vite, React, TypeScript, TanStack Query for server state, React Router, a small component library (e.g. shadcn/ui or Mantine — pick one in Phase 0), `react-markdown` with `rehype-sanitize` and **no raw HTML** for any repo-derived text, a diff viewer component for evidence display.
 - **Why:** Matches the brief, large ecosystem, static build served by any web server.
@@ -163,6 +174,9 @@ Each decision uses the same format: **Proposal · Why · Alternatives considered
 - **Risks:** XSS via repository-derived strings (file names, code, LLM explanations). Mitigation: never `dangerouslySetInnerHTML`; strict CSP.
 
 ## D-15 — Server-Sent Events for progress
+
+> **Changed 2026-12-07 (D-14):** the Streamlit UI polls the API for progress every 1–2 s with `st.fragment(run_every=…)`. The SSE endpoint below is optional and may be built later for other clients.
+
 
 - **Proposal:** `GET /api/audits/{id}/events` streams `audit_events` rows as SSE; client falls back to polling.
 - **Why:** One-directional server→client updates; simpler than WebSockets; works through most proxies.
@@ -180,6 +194,9 @@ Each decision uses the same format: **Proposal · Why · Alternatives considered
 - `uv` for environments and lockfile (fast, works on Windows), `ruff` (lint + format), `pytest`, `mypy` in non-strict mode initially, `pre-commit`. Python 3.14 (changed from 3.12 in Phase 0 because 3.14 was already installed and all dependencies support it. Scanner versions are unaffected because they run in their own container.)
 
 ## D-18 — Deployment ⚠ needs approval
+
+> **Addition 2026-12-07 (D-14):** the Compose stack gains a `ui` (Streamlit) service behind Caddy on the same origin as the API. Streamlit Community Cloud may host a labelled demo only.
+
 
 - **Proposal:** One Linux VM (2 vCPU / 4–8 GB RAM) running Docker Compose: `api`, `worker`, `caddy` (TLS + static frontend), plus a managed Postgres (or Postgres container with backups). Secrets via environment/secret files with restricted permissions.
 - **Why:** The worker must launch scanner containers — most PaaS platforms do not allow Docker-in-Docker, so a VM is the simplest honest option.

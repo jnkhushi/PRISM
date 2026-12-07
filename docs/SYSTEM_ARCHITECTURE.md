@@ -6,12 +6,12 @@
 
 ## 1. Architecture at a glance
 
-PRISM is a **modular monolith**: one Python package run as an API process and a worker process, one PostgreSQL database, one React SPA, and a short-lived, network-less Docker container for scanners. LLM calls go to an external provider over HTTPS.
+PRISM is a **modular monolith**: one Python package run as an API process and a worker process, one PostgreSQL database, a Streamlit UI that is a thin client of the API (D-14, changed 2026-12-07 from a React SPA), and a short-lived, network-less Docker container for scanners. LLM calls go to an external provider over HTTPS.
 
 ```mermaid
 flowchart LR
     subgraph Browser["User browser (untrusted client)"]
-        SPA["React SPA"]
+        SPA["Browser"] --> UI["prism-ui<br/>Streamlit (server-side)"]
     end
 
     subgraph Host["PRISM host (trusted)"]
@@ -30,8 +30,8 @@ flowchart LR
         LLM["LLM provider API"]
     end
 
-    SPA -- "HTTPS, session cookie" --> API
-    API -- "SSE progress" --> SPA
+    UI -- "HTTP, forwards session cookie + CSRF header" --> API
+    UI -- "polls progress" --> API
     API <--> DB
     WK <--> DB
     API -- "user token: list installs/repos/PRs" --> GH
@@ -93,7 +93,7 @@ Key rule: **data may flow from TB-0 into the core only through a validator** (sc
 sequenceDiagram
     autonumber
     actor Dev as Developer
-    participant SPA
+    participant SPA as UI (Streamlit)
     participant API as prism-api
     participant DB as Postgres
     participant W as prism-worker
@@ -187,7 +187,7 @@ prism/
   db/             SQLAlchemy models, Alembic migrations
   core/           config, logging (with secret scrubbing), ids, clock
 eval/             evaluation harness (separate entry point; reuses prism.*)
-frontend/         React + TS + Vite
+prism_ui/         Streamlit thin client: pages + components; talks to api over HTTP only (D-14)
 scanners-image/   Dockerfile for prism-scanners (pinned versions)
 ```
 

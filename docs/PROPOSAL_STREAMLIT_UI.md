@@ -1,6 +1,6 @@
 # Proposal: Streamlit UI ("Precision Noir") instead of React
 
-**Status: PENDING YOUR APPROVAL.** Nothing in this document is implemented. The approved architecture (D-14 React SPA) stays in force until you approve a change.
+**Status: Option B APPROVED (2026-12-07).** Recorded in TECH_STACK D-14, D-15, D-18; SYSTEM_ARCHITECTURE; SECURITY_THREAT_MODEL §5.1; REQUIREMENTS NFR-SEC-9. ZIP upload (§5) was not part of the approval and stays deferred.
 Written 2026-12-07. Streamlit facts were checked on docs.streamlit.io the same day (latest release 1.67.0, 5 Nov 2026; supports Python 3.11–3.15).
 
 ---
