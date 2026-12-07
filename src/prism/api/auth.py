@@ -8,7 +8,6 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
 
 from prism.api.deps import (
     AuthDep,
@@ -18,6 +17,7 @@ from prism.api.deps import (
     GitHubHttpDep,
     SettingsDep,
 )
+from prism.api.schemas import MeResponse, MeUser
 from prism.api.sessions import (
     LOGIN_STATE_TTL,
     SESSION_COOKIE,
@@ -44,18 +44,6 @@ from prism.github.user_oauth import (
 
 router = APIRouter(prefix="/api", tags=["auth"])
 STATE_COOKIE_PATH = "/api/auth/github"
-
-
-class MeUser(BaseModel):
-    id: str
-    login: str
-    name: str | None
-    avatar_url: str | None
-
-
-class MeResponse(BaseModel):
-    user: MeUser
-    csrf_token: str
 
 
 def _client_ip(request: Request) -> str | None:

@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     # listed by GitHub (checked 2026-12-07); 2022-11-28 is supported until 2028-03-10.
     github_api_version: str = "2026-03-10"
 
+    # The App's URL name (github.com/apps/<slug>), used for the "install the App" link.
+    github_app_slug: str | None = None
+
+    # Pull requests larger than either limit are refused or audited scanners-only (NFR-PERF-3).
+    pr_max_changed_files: int = Field(default=50, gt=0)
+    pr_max_changed_lines: int = Field(default=3000, gt=0)
+
     # GitHub sign-in (OAuth web flow with PKCE, REQUIREMENTS FR-AUTH-1).
     github_app_client_secret: SecretStr | None = None
     github_web_url: str = "https://github.com"

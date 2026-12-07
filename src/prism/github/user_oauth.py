@@ -110,24 +110,57 @@ def exchange_code(
     now: datetime | None = None,
 ) -> UserTokens:
     """Exchange an authorization code (plus PKCE verifier) for user tokens."""
-    now = now or datetime.now(UTC)
+    return _token_request(
+        http,
+        github_web_url,
+        {
+            "client_id": client_id,
+            "client_secret": client_secret.get_secret_value(),
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+        },
+        now=now or datetime.now(UTC),
+    )
+
+
+def refresh_user_token(
+    http: httpx.Client,
+    *,
+    github_web_url: str,
+    client_id: str,
+    client_secret: SecretStr,
+    refresh_token: SecretStr,
+    now: datetime | None = None,
+) -> UserTokens:
+    """Swap a refresh token for new tokens. GitHub invalidates the old pair once used."""
+    return _token_request(
+        http,
+        github_web_url,
+        {
+            "client_id": client_id,
+            "client_secret": client_secret.get_secret_value(),
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token.get_secret_value(),
+        },
+        now=now or datetime.now(UTC),
+    )
+
+
+def _token_request(
+    http: httpx.Client, github_web_url: str, data: dict[str, str], *, now: datetime
+) -> UserTokens:
     try:
         response = http.post(
             f"{github_web_url.rstrip('/')}/login/oauth/access_token",
             headers={"Accept": "application/json", "User-Agent": USER_AGENT},
-            # Sent in the form body, not the query string, so the secret never lands in URLs.
-            data={
-                "client_id": client_id,
-                "client_secret": client_secret.get_secret_value(),
-                "code": code,
-                "redirect_uri": redirect_uri,
-                "code_verifier": code_verifier,
-            },
+            # Sent in the form body, not the query string, so secrets never land in URLs.
+            data=data,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
     except httpx.HTTPError as exc:
         raise GitHubOAuthError(
-            f"Could not reach GitHub to finish sign-in ({type(exc).__name__})", code="unreachable"
+            f"Could not reach GitHub for a token ({type(exc).__name__})", code="unreachable"
         ) from None
 
     body = _json_object(response)

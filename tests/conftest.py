@@ -1,15 +1,21 @@
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from pydantic import ValidationError
+from fastapi.testclient import TestClient
+from github_fake import CLIENT_ID, UI, FakeGitHub
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import Engine, create_engine, make_url, pool
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from prism.api.deps import get_db, get_github_http
+from prism.api.main import create_app
 from prism.core.config import Settings
+from prism.core.crypto import generate_key
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,3 +75,36 @@ def db(db_engine: Engine) -> Iterator[Session]:
         finally:
             session.close()
             transaction.rollback()
+
+
+@pytest.fixture
+def auth_settings(settings: Settings) -> Settings:
+    """Settings with sign-in configured (fake App credentials, fresh random keys)."""
+    return settings.model_copy(
+        update={
+            "github_app_client_id": CLIENT_ID,
+            "github_app_client_secret": SecretStr("fake-client-secret"),
+            "github_app_slug": "prism-test",
+            "session_secret": SecretStr(generate_key()),
+            "token_encryption_key": SecretStr(generate_key()),
+            "session_cookie_secure": False,  # the test client speaks plain http
+            "ui_base_url": UI,
+        }
+    )
+
+
+@pytest.fixture
+def github() -> FakeGitHub:
+    return FakeGitHub()
+
+
+@pytest.fixture
+def client(auth_settings: Settings, db: Session, github: FakeGitHub) -> Iterator[TestClient]:
+    """The API wired to the test database and the simulated GitHub."""
+    app = create_app(auth_settings)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_github_http] = lambda: httpx.Client(
+        transport=httpx.MockTransport(github.handler)
+    )
+    with TestClient(app, follow_redirects=False) as test_client:
+        yield test_client

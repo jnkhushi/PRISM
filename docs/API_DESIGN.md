@@ -31,11 +31,11 @@ REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/ap
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/installations` | Installations accessible to user (+ link to install the App) |
-| GET | `/api/repositories?installation_id=` | Accessible repos with `llm_opt_in` flag |
+| GET | `/api/installations?refresh=` | Installations accessible to user (+ link to install the App). Access is re-synced from GitHub when the cache is older than 10 min or `refresh=true` |
+| GET | `/api/repositories?installation_id=&refresh=` | Accessible repos with permission and `llm_opt_in` flag (suspended installations excluded) |
 | POST | `/api/repositories/{repo_id}/llm-opt-in` | Record acknowledgement that code will be sent to the named LLM provider. Body: `{ "acknowledge_provider": "anthropic" }` (requires write-level GitHub access) |
 | GET | `/api/repositories/{repo_id}/pulls?state=open` | PR list (proxied from GitHub, short cache) |
-| GET | `/api/repositories/{repo_id}/pulls/{number}` | PR detail: head/base SHA, changed files, stats, scope assessment (`python_files_changed`, `too_large`) |
+| GET | `/api/repositories/{repo_id}/pulls/{number}` | PR detail: head/base SHA, changed files (names and stats only, no patch text), scope assessment (`python_files_changed`, `non_python_files_changed`, `changed_lines`, `too_large` + reasons, `files_complete`, `files_without_patch`, `mode_hint`) |
 
 ### 2.3 Audits
 

@@ -5,7 +5,6 @@ GitHub is replaced by httpx.MockTransport. All tokens are fake values made for t
 
 import base64
 import hashlib
-from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -13,11 +12,19 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
+from github_fake import (
+    ACCESS_TOKEN,
+    CLIENT_ID,
+    REFRESH_TOKEN,
+    UI,
+    FakeGitHub,
+)
+from github_fake import sign_in as _sign_in
+from github_fake import start_login as _start
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from prism.api.deps import get_db, get_github_http
+from prism.api.deps import get_db
 from prism.api.main import create_app
 from prism.api.sessions import (
     SESSION_COOKIE,
@@ -26,7 +33,7 @@ from prism.api.sessions import (
     token_context,
 )
 from prism.core.config import Settings
-from prism.core.crypto import TokenCipher, decode_key, generate_key, sha256_hex
+from prism.core.crypto import TokenCipher, decode_key, sha256_hex
 from prism.db.models import (
     AuditLogEntry,
     GitHubUserToken,
@@ -34,92 +41,6 @@ from prism.db.models import (
     User,
     UserSession,
 )
-
-UI = "http://ui.test"
-CLIENT_ID = "Iv23liTESTCLIENTID"
-ACCESS_TOKEN = "ghu_FakeAccessToken0123456789abcdefghij"
-REFRESH_TOKEN = "ghr_FakeRefreshToken0123456789abcdefghij"
-
-
-class FakeGitHub:
-    def __init__(self) -> None:
-        self.requests: list[httpx.Request] = []
-        self.token_response = httpx.Response(
-            200,
-            json={
-                "access_token": ACCESS_TOKEN,
-                "expires_in": 28800,
-                "refresh_token": REFRESH_TOKEN,
-                "refresh_token_expires_in": 15897600,
-                "token_type": "bearer",
-                "scope": "",
-            },
-        )
-        self.user: dict[str, Any] = {
-            "id": 583231,
-            "login": "octo-tester",
-            "name": "Octo Tester",
-            "avatar_url": "https://avatars.example/u/583231",
-        }
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        if request.url.path == "/login/oauth/access_token":
-            return self.token_response
-        if request.url.path == "/user":
-            return httpx.Response(200, json=self.user)
-        return httpx.Response(404)
-
-    def token_form(self) -> dict[str, list[str]]:
-        (request,) = [r for r in self.requests if r.url.path == "/login/oauth/access_token"]
-        return parse_qs(request.content.decode())
-
-
-@pytest.fixture
-def auth_settings(settings: Settings) -> Settings:
-    return settings.model_copy(
-        update={
-            "github_app_client_id": CLIENT_ID,
-            "github_app_client_secret": SecretStr("fake-client-secret"),
-            "session_secret": SecretStr(generate_key()),
-            "token_encryption_key": SecretStr(generate_key()),
-            "session_cookie_secure": False,  # the test client speaks plain http
-            "ui_base_url": UI,
-        }
-    )
-
-
-@pytest.fixture
-def github() -> FakeGitHub:
-    return FakeGitHub()
-
-
-@pytest.fixture
-def client(auth_settings: Settings, db: Session, github: FakeGitHub) -> Iterator[TestClient]:
-    app = create_app(auth_settings)
-    app.dependency_overrides[get_db] = lambda: db
-    app.dependency_overrides[get_github_http] = lambda: httpx.Client(
-        transport=httpx.MockTransport(github.handler)
-    )
-    with TestClient(app, follow_redirects=False) as test_client:
-        yield test_client
-
-
-def _start(client: TestClient) -> dict[str, str]:
-    response = client.get("/api/auth/github/login")
-    assert response.status_code == 302
-    query = parse_qs(urlsplit(response.headers["location"]).query)
-    return {key: values[0] for key, values in query.items()}
-
-
-def _sign_in(client: TestClient) -> str:
-    params = _start(client)
-    response = client.get(
-        "/api/auth/github/callback", params={"code": "fake-code", "state": params["state"]}
-    )
-    assert response.status_code == 302
-    assert response.headers["location"] == UI
-    return client.cookies[SESSION_COOKIE]
 
 
 def _login_error(response: Any) -> str:  # TestClient returns httpx2 responses
