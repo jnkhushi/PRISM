@@ -144,6 +144,10 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). In short: Streamlit Community Clou
 - The demo keeps its "signed-in" state per browser tab; opening a deep link in a new tab shows the landing page.
 - Community Cloud overrides some Streamlit settings (for example it turns its own XSRF protection off and usage statistics on); acceptable for the demo only, which holds no secrets or real data.
 
+## Licence
+
+MIT. See [LICENSE](LICENSE). Third-party scanners PRISM will run are separate tools under their own licences; see [docs/P0_LICENCE_AND_TERMS.md](docs/P0_LICENCE_AND_TERMS.md).
+
 ## Layout
 
 ```
