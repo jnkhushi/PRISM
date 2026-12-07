@@ -2,9 +2,9 @@
 #   uv run prism-ui
 
 [server]
+# The bind address and port are set by `prism-ui` for local runs (127.0.0.1:8501), not here,
+# so a hosted deployment such as Community Cloud can bind as it needs to.
 headless = true
-address = "127.0.0.1"
-port = 8501
 runOnSave = false
 
 [browser]

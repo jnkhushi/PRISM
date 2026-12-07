@@ -11,5 +11,7 @@ from streamlit.web import cli as streamlit_cli
 
 def main() -> None:
     app = Path(__file__).with_name("app.py")
-    sys.argv = ["streamlit", "run", str(app), *sys.argv[1:]]
+    # Local runs listen on loopback only; extra arguments can override these.
+    local = ["--server.address", "127.0.0.1", "--server.port", "8501"]
+    sys.argv = ["streamlit", "run", str(app), *local, *sys.argv[1:]]
     sys.exit(streamlit_cli.main())

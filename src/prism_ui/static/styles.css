@@ -303,6 +303,86 @@ code, pre, .prism-mono {
   border-radius: var(--prism-radius);
 }
 
+/* --- Workflow, verdicts, pipeline, demo banner -------------------------------------------- */
+
+.prism-workflow {
+  list-style: none;
+  margin: 0 0 var(--prism-space-6);
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--prism-space-2);
+}
+.prism-step {
+  border: 1px solid var(--prism-border);
+  border-top: 2px solid var(--prism-accent);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-surface);
+  padding: var(--prism-space-3) var(--prism-space-4);
+}
+.prism-step strong { display: block; color: var(--prism-text); margin: var(--prism-space-1) 0; }
+.prism-step p { margin: 0; color: var(--prism-text-muted); font-size: 0.85rem; }
+.prism-step-n { font-family: var(--prism-font-mono); color: var(--prism-accent); font-size: 0.75rem; }
+
+.prism-verdict-verified { color: var(--prism-verdict-verified); }
+.prism-verdict-review { color: var(--prism-verdict-review); }
+.prism-verdict-uncertain { color: var(--prism-verdict-uncertain); }
+.prism-verdict-rejected { color: var(--prism-verdict-rejected); }
+.prism-legend-row {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  margin: var(--prism-space-2) 0;
+}
+.prism-legend-row .prism-badge { min-width: 9.5rem; justify-content: flex-start; }
+.prism-legend-row span:last-child, .prism-limits li { color: var(--prism-text-muted); font-size: 0.85rem; }
+.prism-limits ul { margin: var(--prism-space-2) 0 0; padding-left: var(--prism-space-4); }
+
+.prism-pipeline {
+  list-style: none;
+  padding: 0;
+  margin: var(--prism-space-2) 0 var(--prism-space-4);
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: var(--prism-space-2);
+}
+.prism-stage {
+  border: 1px solid var(--prism-border);
+  border-radius: var(--prism-radius-sm);
+  padding: var(--prism-space-2) var(--prism-space-3);
+  background: var(--prism-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.85rem;
+  color: var(--prism-text-muted);
+}
+.prism-stage strong { color: var(--prism-text); }
+.prism-stage.is-done { border-color: var(--prism-ok); }
+.prism-stage.is-running { border-color: var(--prism-accent); }
+.prism-stage.is-failed, .prism-stage.is-timed_out { border-color: var(--prism-danger); }
+.prism-stage.is-unavailable, .prism-stage.is-skipped { border-style: dashed; }
+
+.prism-demo-banner {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  gap: var(--prism-space-3);
+  align-items: center;
+  padding: var(--prism-space-2) var(--prism-space-4);
+  border: 1px solid var(--prism-warn);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-bg-elevated);
+  color: var(--prism-text);
+  font-size: 0.85rem;
+}
+.prism-demo-banner strong { color: var(--prism-warn); font-family: var(--prism-font-mono); letter-spacing: 0.1em; }
+
+/* Streamlit's Markdown styles indent lists; these two lists are grids, not bullets. */
+ol.prism-workflow, ol.prism-pipeline { padding-left: 0 !important; margin-left: 0 !important; }
+ol.prism-workflow > li, ol.prism-pipeline > li { margin: 0 !important; }
+
 /* --- Motion ---------------------------------------------------------------------------------- */
 
 /* Streamlit rebuilds elements on every rerun, so entrance motion is kept short and subtle. */
@@ -320,5 +400,7 @@ code, pre, .prism-mono {
 
 @media (max-width: 640px) {
   .prism-hero { padding-top: var(--prism-space-8); }
+  .prism-workflow { grid-template-columns: 1fr 1fr; }
+  .prism-pipeline { grid-template-columns: repeat(3, 1fr); }
   .prism-card { padding: var(--prism-space-3) var(--prism-space-4); }
 }

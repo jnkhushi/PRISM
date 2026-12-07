@@ -84,7 +84,14 @@ def test_components_escape_every_interpolated_value() -> None:
         "sub",
         "cap",
         "gap",  # int
+        "n",  # int step number
+        "state",  # StageState Literal
+        "title",  # built with _e() above
+        "steps",  # fragments built in this module
+        "items",
+        "rows",
     }
+    constant_tables = {"TONE_ICONS", "STAGE_ICONS", "STAGE_LABELS"}
     unsafe: list[str] = []
     for fstring in ast.walk(tree):
         if not isinstance(fstring, ast.JoinedStr):
@@ -107,11 +114,16 @@ def test_components_escape_every_interpolated_value() -> None:
                     continue  # joins of fragments built by this module
             if (
                 isinstance(value, ast.Subscript)
-                and getattr(value.value, "id", None) == "TONE_ICONS"
+                and getattr(value.value, "id", None) in constant_tables
             ):
                 continue
-            if isinstance(value, ast.Attribute) and value.attr in {"tone", "count"}:
-                continue  # Segment.tone is a Literal, Segment.count an int
+            if isinstance(value, ast.Attribute) and value.attr in {"tone", "count", "css"}:
+                continue  # Literal tone, int count, VerdictStyle.css from the fixed table
+            if (
+                isinstance(value, ast.Call)
+                and getattr(value.func, "id", None) == "verdict_badge_html"
+            ):
+                continue  # escapes its own output
             if isinstance(value, ast.Name) and value.id in allowed_raw:
                 continue
             unsafe.append(ast.unparse(value))
@@ -153,16 +165,37 @@ def test_markdown_rendering_calls_in_views_get_constant_text() -> None:
     shown with st.text, st.code or st.dataframe, which render plain text.
     """
     tree = ast.parse((UI_ROOT / "views.py").read_text(encoding="utf-8"))
+    # The one exception: nav() labels its buttons from the constant NAV table.
+    allowed = {("nav", "label")}
     dynamic: list[str] = []
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+    for func in ast.walk(tree):
+        if not isinstance(func, ast.FunctionDef):
             continue
-        if node.func.attr not in MARKDOWN_LABEL_CALLS or not node.args:
-            continue
-        first = node.args[0]
-        if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+        for node in ast.walk(func):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr not in MARKDOWN_LABEL_CALLS or not node.args:
+                continue
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                continue
+            if isinstance(first, ast.Name) and (func.name, first.id) in allowed:
+                continue
             dynamic.append(f"line {node.lineno}: {ast.unparse(node)}")
     assert dynamic == []
+
+
+def test_nav_labels_come_from_a_constant_table() -> None:
+    tree = ast.parse((UI_ROOT / "views.py").read_text(encoding="utf-8"))
+    nav_table = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", None) == "NAV"
+    )
+    assert isinstance(nav_table, ast.Tuple)
+    for entry in nav_table.elts:
+        assert isinstance(entry, ast.Tuple)
+        assert all(isinstance(part, ast.Constant) for part in entry.elts)
 
 
 def test_pull_title_and_branches_use_plain_text() -> None:

@@ -16,6 +16,8 @@ from typing import Literal
 
 import streamlit as st
 
+from prism_ui.verdicts import DISPLAY_ORDER, VERDICTS, present
+
 Tone = Literal["ok", "warn", "danger", "info", "neutral"]
 
 # One icon per tone, so state is never conveyed by colour alone.
@@ -130,14 +132,43 @@ def hero() -> None:
 <div class="prism-hero">
   <span class="prism-eyebrow">Pull request security review</span>
   <h1>Models propose.<br><em>Code verifies.</em></h1>
-  <p>PRISM reviews GitHub pull requests with deterministic scanners and specialised agents,
-  then checks every claimed finding against the actual source code. Unsupported or
-  mislocated findings are rejected and counted, not shown as results.</p>
+  <p>PRISM is an evidence-first review system for GitHub pull requests. Deterministic
+  scanners and specialised agents propose findings; deterministic code then checks every
+  claim against the exact commit under review and decides its status. Unsupported or
+  mislocated findings are rejected and counted, never shown as results.</p>
 </div>
+"""
+    )
+
+
+# The planned review flow, in the order the engine runs it (SYSTEM_ARCHITECTURE).
+WORKFLOW: tuple[tuple[str, str], ...] = (
+    ("Intake", "Pick an authorised repository and pull request; PRISM pins the head commit."),
+    ("Manifest", "Changed files, diff and Python AST context; limits and exclusions recorded."),
+    (
+        "Verify",
+        "Scanners and agents propose; an independent verifier and evidence checks challenge.",
+    ),
+    ("Verdict", "Deterministic rules set each status. Models never decide the outcome."),
+)
+
+
+def workflow() -> None:
+    steps = "".join(
+        f'<li class="prism-step"><span class="prism-step-n">{n:02d}</span>'
+        f"<strong>{_e(name)}</strong><p>{_e(text)}</p></li>"
+        for n, (name, text) in enumerate(WORKFLOW, start=1)
+    )
+    st.html(f'<ol class="prism-workflow" aria-label="Review workflow">{steps}</ol>')
+
+
+def principles() -> None:
+    st.html(
+        """
 <div class="prism-principles">
   <div class="prism-card"><h3>Read-only by design</h3>
-    <p>The GitHub App asks only for read access. PRISM never pushes, merges or runs your
-    code.</p></div>
+    <p>The GitHub App asks only for read access. PRISM never pushes, merges, publishes
+    reviews or runs your code.</p></div>
   <div class="prism-card"><h3>Evidence or nothing</h3>
     <p>Every finding must point to real lines in the pull request's head commit.</p></div>
   <div class="prism-card"><h3>Honest coverage</h3>
@@ -145,4 +176,89 @@ def hero() -> None:
     "secure".</p></div>
 </div>
 """
+    )
+
+
+NOT_CLAIMED: tuple[str, ...] = (
+    "Zero findings is not a statement that the code is secure.",
+    "It does not run your code, your tests or any exploit.",
+    "It does not merge, approve or publish reviews on GitHub by itself.",
+    "A language model never sets a finding's final status.",
+    "It does not send private code to an external model without your explicit opt-in.",
+)
+
+
+def not_claimed() -> None:
+    items = "".join(f"<li>{_e(item)}</li>" for item in NOT_CLAIMED)
+    st.html(
+        '<div class="prism-card prism-limits"><h3>What PRISM does not claim</h3>'
+        f"<ul>{items}</ul></div>"
+    )
+
+
+def verdict_badge_html(engine_status: str) -> str:
+    style, note = present(engine_status)
+    title = f' title="{_e(note)}"' if note else ""
+    return (
+        f'<span class="prism-badge prism-verdict-{style.css}" role="status"{title}>'
+        f'<span class="prism-icon" aria-hidden="true">{_e(style.icon)}</span>'
+        f"{_e(style.label)}</span>"
+    )
+
+
+def verdict_legend() -> None:
+    rows = "".join(
+        f'<div class="prism-legend-row">{verdict_badge_html(status)}'
+        f"<span>{_e(VERDICTS[status].meaning)}</span></div>"
+        for status in DISPLAY_ORDER
+    )
+    st.html(f'<div class="prism-card prism-legend"><h3>Verdicts</h3>{rows}</div>')
+
+
+StageState = Literal["done", "running", "failed", "timed_out", "skipped", "pending", "unavailable"]
+
+STAGE_ICONS: dict[StageState, str] = {
+    "done": "✓",
+    "running": "◆",
+    "failed": "✕",
+    "timed_out": "⧗",
+    "skipped": "–",
+    "pending": "○",
+    "unavailable": "◌",
+}
+STAGE_LABELS: dict[StageState, str] = {
+    "done": "Done",
+    "running": "Running",
+    "failed": "Failed",
+    "timed_out": "Timed out",
+    "skipped": "Skipped",
+    "pending": "Waiting",
+    "unavailable": "Not available",
+}
+REVIEW_STAGES: tuple[str, ...] = (
+    "Intake",
+    "Manifest",
+    "Scanners",
+    "Evidence check",
+    "Verdict",
+    "Report",
+)
+
+
+def pipeline_stepper(states: list[tuple[str, StageState]]) -> None:
+    """Review stages with a text state each; colour is never the only signal."""
+    items = "".join(
+        f'<li class="prism-stage is-{state}"><span class="prism-icon" aria-hidden="true">'
+        f"{STAGE_ICONS[state]}</span><strong>{_e(name)}</strong>"
+        f"<span>{STAGE_LABELS[state]}</span></li>"
+        for name, state in states
+    )
+    st.html(f'<ol class="prism-pipeline" aria-label="Review progress">{items}</ol>')
+
+
+def demo_banner() -> None:
+    st.html(
+        '<div class="prism-demo-banner" role="note"><strong>DEMO DATA</strong>'
+        "<span>Fictional repositories and pull requests. Not connected to GitHub, and nothing "
+        "is scanned.</span></div>"
     )

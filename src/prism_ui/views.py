@@ -15,7 +15,7 @@ from prism.api.schemas import MeResponse, PullDetailOut, PullsResponse, Reposito
 from prism_ui import components as ui
 from prism_ui import session, theme
 from prism_ui.api_client import ApiError, PrismApi
-from prism_ui.settings import get_ui_settings
+from prism_ui.settings import config_problem, get_ui_settings
 
 MAX_PR_NUMBER = 2**31 - 1
 GITHUB_WEB = "https://github.com/"
@@ -36,8 +36,26 @@ MODE_BADGES: dict[str, tuple[str, ui.Tone]] = {
 }
 
 
+# Pages from the product brief whose backend does not exist yet. Each says so plainly.
+LATER_VIEWS: dict[str, str] = {
+    "dashboard": "Dashboard",
+    "review": "Review progress",
+    "findings": "Findings",
+    "evaluation": "Evaluation",
+    "export": "Export",
+}
+
+
 def run() -> None:
     theme.inject()
+    settings = get_ui_settings()
+    problem = config_problem(settings)
+    if problem is not None:
+        ui.topbar()
+        ui.notice("PRISM is not configured for production", problem, "danger")
+        return
+    if settings.demo_mode:
+        ui.demo_banner()
     with session.api() as client:
         try:
             me = client.me()
@@ -49,6 +67,7 @@ def run() -> None:
             landing()
             return
         header(client, me)
+        nav()
         route(client)
 
 
@@ -56,6 +75,13 @@ def run() -> None:
 
 
 def route(client: PrismApi) -> None:
+    view = st.query_params.get("view")
+    if view is not None:
+        if view in LATER_VIEWS:
+            later_view(view)
+        else:
+            bad_link()
+        return
     raw_repo = st.query_params.get("repo")
     raw_pr = st.query_params.get("pr")
     if raw_repo is None:
@@ -105,16 +131,39 @@ def bad_link() -> None:
 def landing() -> None:
     ui.topbar()
     ui.hero()
-    error = st.query_params.get("login_error")
+    demo_mode = get_ui_settings().demo_mode
+    error = None if demo_mode else st.query_params.get("login_error")
     if error:
         ui.notice(
             "Sign-in did not complete",
             LOGIN_ERRORS.get(error, "Something went wrong during sign-in. Please try again."),
             "warn",
         )
-    login_url = f"{get_ui_settings().public_api_url.rstrip('/')}/api/auth/github/login"
-    st.link_button("Sign in with GitHub", login_url, type="primary")
-    st.caption("PRISM asks GitHub for read-only access. Nothing is written to your repositories.")
+    if demo_mode:
+        if st.button("Start review: explore the demo", type="primary"):
+            session.enter_demo()
+            st.rerun()
+        st.caption("Demo mode: fictional data, no GitHub connection, nothing is scanned.")
+    else:
+        login_url = f"{get_ui_settings().public_api_url.rstrip('/')}/api/auth/github/login"
+        st.link_button("Start review: sign in with GitHub", login_url, type="primary")
+        st.caption(
+            "PRISM asks GitHub for read-only access. Nothing is written to your repositories."
+        )
+    ui.notice(
+        "Current status",
+        "Working now: GitHub sign-in, repository access checks and pull request browsing. "
+        "Not built yet: scanners, agents, verification, reports and evaluation.",
+        "info",
+    )
+    ui.section("How a review works")
+    ui.workflow()
+    ui.principles()
+    left, right = st.columns(2)
+    with left:
+        ui.verdict_legend()
+    with right:
+        ui.not_claimed()
 
 
 # --- Signed in ---------------------------------------------------------------------------------
@@ -133,8 +182,92 @@ def header(client: PrismApi, me: MeResponse) -> None:
             except ApiError as exc:
                 show_api_error(exc)
                 return
+            session.leave_demo()
             st.query_params.clear()
             st.rerun()
+
+
+NAV: tuple[tuple[str, str | None], ...] = (
+    ("Repositories", None),
+    ("Dashboard", "dashboard"),
+    ("Review progress", "review"),
+    ("Findings", "findings"),
+    ("Evaluation", "evaluation"),
+    ("Export", "export"),
+)
+
+
+def nav() -> None:
+    current = st.query_params.get("view")
+    cols = st.columns(len(NAV))
+    for col, (label, view) in zip(cols, NAV, strict=True):
+        active = current == view
+        if col.button(
+            label,
+            key=f"nav-{view or 'repos'}",
+            type="primary" if active else "secondary",
+            width="stretch",
+        ):
+            if view is None:
+                go()
+            else:
+                go(view=view)
+
+
+def later_view(view: str) -> None:
+    title = LATER_VIEWS[view]
+    if view == "dashboard":
+        ui.section("Dashboard", "Review activity across your repositories.")
+        c1, c2, c3 = st.columns(3)
+        reason = "no reviews have run; the scanner pipeline is not built yet (Phase 2)"
+        with c1:
+            ui.stat_card("Reviews", None, unavailable_reason=reason)
+        with c2:
+            ui.stat_card("Findings", None, unavailable_reason=reason)
+        with c3:
+            ui.stat_card("Files scanned", None, unavailable_reason=reason)
+        ui.section("Scanners", "Planned tools (TECH_STACK D-07). None runs in this version.")
+        st.dataframe(
+            {
+                "Tool": ["Bandit", "Opengrep", "Gitleaks", "OSV-Scanner"],
+                "Checks": ["Python security", "Pattern rules", "Secrets", "Dependencies"],
+                "Status": ["Not integrated (Phase 2)"] * 4,
+            },
+            hide_index=True,
+            width="stretch",
+        )
+    elif view == "review":
+        ui.section("Review progress", "Each stage reports its real status, errors and timeouts.")
+        ui.pipeline_stepper([(stage, "unavailable") for stage in ui.REVIEW_STAGES])
+        ui.notice(
+            "No reviews can run yet",
+            "Starting a review arrives with the scanner pipeline (Phase 2). No stage has run.",
+            "neutral",
+        )
+    elif view == "findings":
+        ui.section("Findings", "Filter by severity, verdict and tool; open evidence and history.")
+        ui.notice(
+            "No findings exist",
+            "Findings come from completed reviews (Phases 2–6). This is not a clean result: "
+            "nothing has been scanned.",
+            "neutral",
+        )
+        ui.verdict_legend()
+    elif view == "evaluation":
+        ui.section("Evaluation", "Precision, recall and false-positive rate from real runs only.")
+        ui.notice(
+            "No evaluation runs",
+            "Metrics appear only from real runs with a dataset version and run ID (Phase 7). "
+            "No benchmark numbers are shown until then.",
+            "neutral",
+        )
+    else:
+        ui.section(title, "JSON and Markdown reports of a completed review.")
+        ui.notice(
+            "Nothing to export",
+            "Reports are generated from completed reviews (Phase 3). No review has run.",
+            "neutral",
+        )
 
 
 def repositories_view(client: PrismApi) -> None:
@@ -142,7 +275,8 @@ def repositories_view(client: PrismApi) -> None:
         "Repositories",
         "Repositories where the PRISM GitHub App is installed and GitHub says you have access.",
     )
-    refresh = st.button("Refresh from GitHub")
+    # The demo has no GitHub connection, so it offers no refresh.
+    refresh = False if get_ui_settings().demo_mode else st.button("Refresh from GitHub")
     try:
         with st.spinner("Checking your access on GitHub…"):
             installs = client.installations(refresh=refresh)
@@ -289,8 +423,13 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
         hide_index=True,
         width="stretch",
     )
-    if pr.html_url.startswith(GITHUB_WEB):
+    if pr.html_url.startswith(GITHUB_WEB) and not get_ui_settings().demo_mode:
         st.link_button("Open on GitHub", pr.html_url)
+    st.button(
+        "Start review",
+        disabled=True,
+        help="Reviews need the scanner pipeline (Phase 2), which is not built yet.",
+    )
     ui.notice(
         "Auditing is not available yet",
         "Starting an audit arrives in Phase 2 (scanner pipeline). Nothing has been scanned.",

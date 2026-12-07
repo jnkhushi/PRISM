@@ -1,13 +1,15 @@
 """FastAPI application for the ``prism-api`` process.
 
-``create_app`` builds the app and ``run`` starts it under uvicorn. Readiness checks (database,
-worker heartbeat) come with those components.
+``create_app`` builds the app and ``run`` starts it under uvicorn. ``/api/health`` is liveness;
+``/api/health/ready`` also checks the database. A worker heartbeat joins it with the worker.
 """
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import create_engine
+from fastapi.responses import JSONResponse
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from prism import __version__
@@ -48,6 +50,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         """Liveness: the process is up. Does not check dependencies."""
         return {"status": "ok", "version": __version__}
+
+    @app.get("/api/health/ready", tags=["ops"])
+    def ready() -> JSONResponse:
+        """Readiness: the database answers. 503 (no error details) when it does not."""
+        try:
+            with engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            return JSONResponse({"status": "unavailable", "database": "unreachable"}, 503)
+        return JSONResponse({"status": "ok", "database": "ok"})
 
     return app
 

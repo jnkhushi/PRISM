@@ -64,14 +64,16 @@ def test_landing_when_signed_out(monkeypatch: pytest.MonkeyPatch, fake: FakePris
     html = _html(at)
     assert "Models propose." in html
     assert "Code verifies." in html
-    assert _links(at) == {"Sign in with GitHub": "http://127.0.0.1:8000/api/auth/github/login"}
+    assert _links(at) == {
+        "Start review: sign in with GitHub": "http://127.0.0.1:8000/api/auth/github/login"
+    }
     assert fake.requests == []  # no cookie: the API is not even asked
 
 
 def test_landing_when_session_expired(fake: FakePrismApi) -> None:
     fake.routes["GET /api/me"] = problem(401, "not-authenticated", "Sign in required")
     at = _run()
-    assert "Sign in with GitHub" in _links(at)
+    assert "Start review: sign in with GitHub" in _links(at)
 
 
 @pytest.mark.parametrize(
@@ -281,7 +283,7 @@ def test_sign_out_calls_the_api_with_csrf(fake: FakePrismApi) -> None:
     logout = [r for r in fake.requests if r.url.path == "/api/auth/logout"]
     assert len(logout) == 1
     assert logout[0].headers["X-CSRF-Token"] == CSRF
-    assert "Sign in with GitHub" in _links(at)
+    assert "Start review: sign in with GitHub" in _links(at)
 
 
 def test_failed_sign_out_is_reported(fake: FakePrismApi) -> None:

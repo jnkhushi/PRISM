@@ -1,0 +1,327 @@
+"""Landing page, later-phase pages, verdict mapping, demo mode and deployment settings."""
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+from ui_fake import COOKIE, REPO_ID, FakePrismApi
+
+import prism_ui.session as ui_session
+from prism.api.schemas import (
+    InstallationsResponse,
+    MeResponse,
+    PullDetailOut,
+    PullsResponse,
+    RepositoriesResponse,
+)
+from prism_ui import components, demo
+from prism_ui.settings import UISettings, config_problem, get_ui_settings
+from prism_ui.verdicts import DISPLAY_ORDER, VERDICTS, present
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "src" / "prism_ui" / "app.py"
+CSS = (ROOT / "src" / "prism_ui" / "static" / "styles.css").read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def fresh_settings() -> Iterator[None]:
+    get_ui_settings.cache_clear()
+    yield
+    get_ui_settings.cache_clear()
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> FakePrismApi:
+    api = FakePrismApi()
+    monkeypatch.setattr(ui_session, "transport_override", api.transport())
+    monkeypatch.setattr(ui_session, "read_session_cookie", lambda: COOKIE)
+    return api
+
+
+def _run(**params: str) -> AppTest:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    for key, value in params.items():
+        at.query_params[key] = value
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def _html(at: AppTest) -> str:
+    bodies = (element.proto.body for element in at.get("html"))
+    return "\n".join(body for body in bodies if not body.startswith("<style>"))
+
+
+# --- Verdict presentation mapping ------------------------------------------------------------
+
+
+def test_engine_statuses_map_to_display_verdicts() -> None:
+    assert {status: VERDICTS[status].label for status in VERDICTS} == {
+        "VERIFIED": "CONFIRMED",
+        "NEEDS_HUMAN_REVIEW": "NEEDS_REVIEW",
+        "REJECTED": "REJECTED",
+        "UNCERTAIN": "INCONCLUSIVE",
+    }
+    assert set(DISPLAY_ORDER) == set(VERDICTS)
+
+
+def test_each_verdict_has_distinct_icon_and_colour_token() -> None:
+    styles = list(VERDICTS.values())
+    assert len({s.icon for s in styles}) == 4
+    assert len({s.css for s in styles}) == 4
+    for style in styles:
+        assert f"--prism-verdict-{style.css}:" in CSS
+        assert f".prism-verdict-{style.css}" in CSS
+
+
+@pytest.mark.parametrize("status", ["CONFIRMED", "verified", "", "SAFE", "<b>x</b>"])
+def test_unknown_status_is_inconclusive_never_confirmed(status: str) -> None:
+    style, note = present(status)
+    assert style.label == "INCONCLUSIVE"
+    assert note is not None
+
+
+def test_verdict_badge_escapes_unknown_status() -> None:
+    html = components.verdict_badge_html("<img src=x onerror=alert(1)>")
+    assert "<img" not in html
+    assert "INCONCLUSIVE" in html
+
+
+def test_pipeline_states_all_have_text_labels() -> None:
+    assert set(components.STAGE_ICONS) == set(components.STAGE_LABELS)
+    assert components.REVIEW_STAGES == (
+        "Intake",
+        "Manifest",
+        "Scanners",
+        "Evidence check",
+        "Verdict",
+        "Report",
+    )
+
+
+# --- Deployment settings ---------------------------------------------------------------------
+
+
+def _settings(**values: Any) -> UISettings:
+    return UISettings(_env_file=None, **values)  # type: ignore[call-arg]
+
+
+def test_development_allows_local_api() -> None:
+    assert config_problem(_settings()) is None
+
+
+@pytest.mark.parametrize(
+    ("api_url", "public_url", "expected"),
+    [
+        ("http://127.0.0.1:8000", "https://prism.example.com", "PRISM_UI_API_URL"),
+        ("https://localhost:8000", "https://prism.example.com", "points at this machine"),
+        ("https://prism.example.com", "http://prism.example.com", "PRISM_UI_PUBLIC_API_URL"),
+        ("https://[::1]:8000", "https://prism.example.com", "points at this machine"),
+    ],
+)
+def test_production_refuses_local_or_plain_http_api(
+    api_url: str, public_url: str, expected: str
+) -> None:
+    problem = config_problem(
+        _settings(environment="production", api_url=api_url, public_api_url=public_url)
+    )
+    assert problem is not None
+    assert expected in problem
+
+
+def test_production_with_https_api_is_accepted() -> None:
+    settings = _settings(
+        environment="production",
+        api_url="https://api.prism.example.com",
+        public_api_url="https://prism.example.com",
+    )
+    assert config_problem(settings) is None
+
+
+def test_production_demo_needs_no_api() -> None:
+    assert config_problem(_settings(environment="production", demo_mode=True)) is None
+
+
+def test_misconfigured_production_shows_error_and_calls_nothing(
+    monkeypatch: pytest.MonkeyPatch, fake: FakePrismApi
+) -> None:
+    monkeypatch.setenv("PRISM_UI_ENVIRONMENT", "production")
+    html = _html(_run())
+    assert "PRISM is not configured for production" in html
+    assert fake.requests == []
+
+
+def test_streamlit_secrets_are_used_when_env_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PRISM_UI_DEMO_MODE", raising=False)
+    monkeypatch.setenv("PRISM_UI_ENVIRONMENT", "development")
+    monkeypatch.setattr(
+        st,
+        "secrets",
+        {"PRISM_UI_DEMO_MODE": "true", "PRISM_UI_ENVIRONMENT": "production", "other": "x"},
+    )
+    settings = get_ui_settings()
+    assert settings.demo_mode is True
+    assert settings.environment == "development"  # the environment variable wins
+
+
+# --- Signed-out landing ---------------------------------------------------------------------
+
+
+def test_landing_explains_product_workflow_and_limits(
+    monkeypatch: pytest.MonkeyPatch, fake: FakePrismApi
+) -> None:
+    monkeypatch.setattr(ui_session, "read_session_cookie", lambda: None)
+    html = _html(_run())
+    assert "Models propose." in html and "Code verifies." in html
+    for step in ("Intake", "Manifest", "Verify", "Verdict"):
+        assert f"<strong>{step}</strong>" in html
+    assert "What PRISM does not claim" in html
+    assert "Zero findings is not a statement that the code is secure." in html
+    for label in ("CONFIRMED", "NEEDS_REVIEW", "INCONCLUSIVE", "REJECTED"):
+        assert label in html
+    assert "Not built yet: scanners, agents, verification, reports and evaluation." in html
+    assert "DEMO DATA" not in html
+
+
+# --- Pages whose backend is not built yet ----------------------------------------------------
+
+
+def test_nav_is_shown_when_signed_in(fake: FakePrismApi) -> None:
+    labels = [b.label for b in _run().button]
+    for label in ("Repositories", "Dashboard", "Review progress", "Findings", "Evaluation"):
+        assert label in labels
+
+
+@pytest.mark.parametrize("view", ["dashboard", "review", "findings", "evaluation", "export"])
+def test_later_pages_are_honest_and_call_no_api(fake: FakePrismApi, view: str) -> None:
+    html = _html(_run(view=view))
+    lowered = html.lower()
+    for word in ("secure", "passed", "clean result", "100%", "precision:"):
+        assert word not in lowered.replace("this is not a clean result", "")
+    assert re.search(r"Phases? \d", html)
+    assert fake.paths() == ["GET /api/me"]
+
+
+def test_dashboard_shows_unavailable_not_zero(fake: FakePrismApi) -> None:
+    at = _run(view="dashboard")
+    html = _html(at)
+    assert html.count("Unavailable: no reviews have run") == 3
+    assert 'class="prism-stat-value">0<' not in html
+    assert list(at.dataframe[0].value["Status"]) == ["Not integrated (Phase 2)"] * 4
+
+
+def test_review_progress_shows_every_stage_unavailable(fake: FakePrismApi) -> None:
+    html = _html(_run(view="review"))
+    assert html.count("Not available</span>") == 6
+    assert "No reviews can run yet" in html
+
+
+def test_unknown_view_is_rejected(fake: FakePrismApi) -> None:
+    assert "This link is not valid" in _html(_run(view="admin"))
+
+
+def test_start_review_is_disabled_with_reason(fake: FakePrismApi) -> None:
+    at = _run(repo=REPO_ID, pr="42")
+    button = next(b for b in at.button if b.label == "Start review")
+    assert button.disabled
+    assert "Phase 2" in (button.help or "")
+
+
+# --- Demo mode -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    def no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"demo mode made a network call: {request.url}")
+
+    monkeypatch.setenv("PRISM_UI_DEMO_MODE", "true")
+    monkeypatch.setenv("PRISM_UI_ENVIRONMENT", "production")
+    monkeypatch.setattr(ui_session, "transport_override", httpx.MockTransport(no_network))
+    yield
+
+
+def test_demo_landing_has_banner_and_demo_cta(demo_mode: None) -> None:
+    at = _run()
+    html = _html(at)
+    assert "DEMO DATA" in html
+    assert at.get("link_button") == [] or all(
+        "github" not in e.proto.url for e in at.get("link_button")
+    )
+    assert "Start review: explore the demo" in [b.label for b in at.button]
+
+
+def test_demo_session_shows_labelled_fictional_data(demo_mode: None) -> None:
+    at = _run()
+    next(b for b in at.button if b.label == "Start review: explore the demo").click().run()
+    assert not at.exception
+    assert "DEMO DATA" in _html(at)
+    repos = list(at.dataframe[0].value["Repository"])
+    assert repos and all(name.startswith("example-org/") for name in repos)
+    assert "@demo-viewer" in [t.value for t in at.text]
+    assert "Refresh from GitHub" not in [b.label for b in at.button]
+
+
+def test_demo_banner_is_on_every_page(demo_mode: None) -> None:
+    at = _run()
+    next(b for b in at.button if b.label == "Start review: explore the demo").click().run()
+    for params in (
+        {"view": "dashboard"},
+        {"view": "findings"},
+        {"repo": "00000000-0000-7000-8000-00000000d101"},
+        {"repo": "00000000-0000-7000-8000-00000000d101", "pr": "112"},
+    ):
+        at.query_params.clear()
+        for key, value in params.items():
+            at.query_params[key] = value
+        at.run()
+        assert not at.exception
+        assert "DEMO DATA" in _html(at), params
+
+
+def test_demo_pull_detail_has_no_github_link(demo_mode: None) -> None:
+    at = _run()
+    next(b for b in at.button if b.label == "Start review: explore the demo").click().run()
+    at.query_params["repo"] = "00000000-0000-7000-8000-00000000d101"
+    at.query_params["pr"] = "112"
+    at.run()
+    html = _html(at)
+    assert "Too large: refused or scanners-only" in html
+    assert "Coverage-limited" in html  # 60 of 86 files returned
+    assert all(e.proto.label != "Open on GitHub" for e in at.get("link_button"))
+
+
+def test_demo_sign_out_returns_to_landing(demo_mode: None) -> None:
+    at = _run()
+    next(b for b in at.button if b.label == "Start review: explore the demo").click().run()
+    next(b for b in at.button if b.label == "Sign out").click().run()
+    assert "Start review: explore the demo" in [b.label for b in at.button]
+
+
+def test_demo_fixtures_match_api_schemas() -> None:
+    with httpx.Client(transport=demo.transport(), base_url=demo.DEMO_API_URL) as client:
+        MeResponse.model_validate(client.get("/api/me").json())
+        InstallationsResponse.model_validate(client.get("/api/installations").json())
+        repos = RepositoriesResponse.model_validate(client.get("/api/repositories").json())
+        for repo in repos.items:
+            pulls = PullsResponse.model_validate(
+                client.get(f"/api/repositories/{repo.id}/pulls").json()
+            )
+            for pull in pulls.items:
+                detail = PullDetailOut.model_validate(
+                    client.get(f"/api/repositories/{repo.id}/pulls/{pull.number}").json()
+                )
+                assert detail.full_name.startswith("example-org/")
+        assert client.get("/api/repositories/other/pulls").status_code == 404
+        assert client.post("/api/auth/logout").status_code == 204
+
+
+def test_demo_contains_no_findings_or_metrics() -> None:
+    source = (ROOT / "src" / "prism_ui" / "demo.py").read_text(encoding="utf-8")
+    for word in ('finding"', "severity", "precision", "recall", "VERIFIED"):
+        assert word not in source

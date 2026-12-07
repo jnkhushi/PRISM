@@ -87,6 +87,8 @@ gantt
 | UI pages (Streamlit: sign-in → installations → repos → PRs → PR detail) | ✅ Done (fake API in tests; simulated GitHub in a browser check) | `src/prism_ui/`, Precision Noir theme. 29 AppTest view tests, 19 API-client tests, static boundary rules (NFR-SEC-9) and WCAG AA contrast computed from the CSS. Not yet used with a real GitHub sign-in. See `docs/UI_NOTES.md`. |
 | Concurrent access syncs | ✅ Fixed | Found during the UI check: two first-time syncs at once hit a unique violation (HTTP 500). Sync now uses Postgres upserts; regression test runs two real transactions. |
 | Remove React scaffold | ✅ Done | Recoverable from commit `7188010` |
+| Product polish: landing flow, later-phase pages (honest unavailable states), verdict display mapping, labelled demo mode, production URL guard, `/api/health/ready` | ✅ Done (tested) | Pulled forward from the 2026-12-07 completion directive. Pages only; no Phase 2+ backend was built. |
+| Community Cloud demo deployment | ⛔ Blocked: needs your GitHub repo and Streamlit account | Files ready; steps in `docs/DEPLOYMENT.md` |
 
 ### P2 — Scanner pipeline = Baseline A (2–3 weeks)
 - Job queue (Postgres, leases, reaper), worker process, audit state machine, SSE events.

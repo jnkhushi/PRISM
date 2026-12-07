@@ -15,8 +15,21 @@ Status: Phase 1 pages built (2026-12-07). Decision record: TECH_STACK D-14 and
 Navigation lives in the URL, so pages can be bookmarked and the back button works. Bad
 `repo`/`pr` values show "This link is not valid" and the API is not called.
 
-Pages from the visual brief that need later phases. They are not built yet and nothing
-pretends they exist:
+Also in the top navigation: Dashboard, Review progress, Findings, Evaluation, Export
+(`/?view=...`). Their backends don't exist yet, so each page says what it will show and which
+phase brings it. They show no numbers ("Unavailable: reason" instead) and call no API.
+The landing page has the Start review button, the Intake → Manifest → Verify → Verdict flow,
+the verdict legend and "What PRISM does not claim".
+
+Verdicts: `prism_ui/verdicts.py` maps the engine's statuses to display labels (VERIFIED →
+CONFIRMED, NEEDS_HUMAN_REVIEW → NEEDS_REVIEW, UNCERTAIN → INCONCLUSIVE, REJECTED → REJECTED).
+An unknown status is shown as INCONCLUSIVE with its raw value, never guessed.
+
+Demo mode (`PRISM_UI_DEMO_MODE=true`, `prism_ui/demo.py`): fictional `example-org` data in the
+API's exact shapes, served in-process through the same typed client. A DEMO DATA banner sits on
+every page, and the demo contains no findings or metrics. Deployment: [DEPLOYMENT.md](DEPLOYMENT.md).
+
+What each later-phase page will become:
 
 | Brief item | Arrives with |
 |---|---|
