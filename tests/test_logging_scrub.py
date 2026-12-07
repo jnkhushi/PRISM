@@ -22,6 +22,10 @@ FAKE_GH = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
         f"ghr_{FAKE_GH}",
         f"github_pat_11ABCDEFG_{FAKE_GH}",
         "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+        # Stateless installation token format (GitHub, from April 2026): ghs_<APP_ID>_<JWT>.
+        "ghs_123456_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJJdjEuYWJjIn0.c2lnbmF0dXJlLXBhcnQ-x_y",
+        # A bare JWT, such as a GitHub App JWT.
+        "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJJdjEuYWJjIn0.c2lnbmF0dXJlLXBhcnQ",
     ],
 )
 def test_known_token_formats_are_redacted(secret: str) -> None:

@@ -7,6 +7,7 @@ or in logs by accident.
 
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr
@@ -38,6 +39,16 @@ class Settings(BaseSettings):
     # Decimal, not float, so money adds up exactly.
     audit_budget_usd: Decimal = Field(default=Decimal("0.10"), gt=0)
     user_daily_budget_usd: Decimal = Field(default=Decimal("0.50"), gt=0)
+
+    # GitHub App (TECH_STACK D-04). Not needed to start the API; code that talks to GitHub
+    # refuses to run until both are set. The private key is read from a file outside the
+    # repository (SECURITY_THREAT_MODEL TH-08), never from an environment variable.
+    github_app_client_id: str | None = None
+    github_app_private_key_file: Path | None = None
+    github_api_url: str = "https://api.github.com"
+    # Pinned REST API version, sent as X-GitHub-Api-Version. 2026-03-10 is the newest version
+    # listed by GitHub (checked 2026-12-07); 2022-11-28 is supported until 2028-03-10.
+    github_api_version: str = "2026-03-10"
 
     # Master switch for calls to the LLM provider (REQUIREMENTS NFR-SEC-8). Off by default.
     # Phase 4's LLM client must refuse to call the API unless this is true.

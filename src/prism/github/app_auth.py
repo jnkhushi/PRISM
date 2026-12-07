@@ -1,0 +1,232 @@
+"""GitHub App authentication: App JWTs and installation access tokens.
+
+How it works (TECH_STACK D-04, SECURITY_THREAT_MODEL §5):
+
+1. PRISM signs a short-lived JSON Web Token (JWT) with the App's private key. The JWT proves
+   "I am the PRISM GitHub App" and is only accepted by the ``/app/...`` endpoints.
+2. PRISM exchanges the JWT for an *installation access token* for one installation. That token
+   is what reads repository contents and pull requests. It expires after one hour.
+
+Security rules enforced here:
+
+- Every installation token is scoped to explicit repository IDs and to read-only permissions.
+  Asking for any write permission raises an error (publishing is a separate V1 feature).
+- If GitHub grants anything other than exactly the requested permissions, the token is
+  discarded and an error is raised.
+- Tokens are held as ``SecretStr`` and never appear in ``repr()``, exceptions or logs
+  (NFR-SEC-1). Error messages never include the response body or any token.
+
+Facts used below were checked against GitHub's documentation on 2026-12-07:
+RS256 signing; ``iss`` = the App's client ID (recommended over the App ID); ``iat`` backdated
+60 seconds for clock drift; ``exp`` at most 10 minutes ahead;
+``POST /app/installations/{installation_id}/access_tokens`` returns 201 with ``token``,
+``expires_at`` and ``permissions``; installation tokens last one hour.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+
+import httpx
+import jwt
+from pydantic import SecretStr
+
+if TYPE_CHECKING:
+    from prism.core.config import Settings
+
+# The only permissions PRISM's MVP ever asks for (D-04).
+READ_ONLY_PERMISSIONS: Mapping[str, str] = MappingProxyType(
+    {"contents": "read", "metadata": "read", "pull_requests": "read"}
+)
+
+JWT_BACKDATE = timedelta(seconds=60)
+# GitHub rejects JWTs that expire more than 10 minutes ahead. Nine minutes leaves a margin for
+# clock drift between this host and GitHub.
+JWT_LIFETIME = timedelta(minutes=9)
+# Treat a token as expired a little early so it never expires halfway through a request.
+TOKEN_EXPIRY_MARGIN = timedelta(minutes=5)
+# GitHub's limit for repositories in one token request.
+MAX_REPOSITORIES_PER_TOKEN = 500
+REQUEST_TIMEOUT_SECONDS = 15.0
+USER_AGENT = "PRISM-GitHub-App"
+
+
+class GitHubAppAuthError(Exception):
+    """Authentication with GitHub failed. Messages never contain tokens or response bodies."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@dataclass(frozen=True)
+class GitHubAppCredentials:
+    """The App's client ID and private key (PEM)."""
+
+    client_id: str
+    private_key: SecretStr = field(repr=False)
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> GitHubAppCredentials:
+        """Load credentials, reading the private key from the configured file."""
+        if not settings.github_app_client_id or settings.github_app_private_key_file is None:
+            raise GitHubAppAuthError(
+                "GitHub App is not configured: set PRISM_GITHUB_APP_CLIENT_ID and "
+                "PRISM_GITHUB_APP_PRIVATE_KEY_FILE"
+            )
+        path = settings.github_app_private_key_file
+        try:
+            pem = path.read_text(encoding="ascii")
+        except (OSError, UnicodeDecodeError) as exc:
+            # The path is not secret; its contents are, so they are never included.
+            raise GitHubAppAuthError(f"Cannot read GitHub App private key file: {path}") from exc
+        return cls(client_id=settings.github_app_client_id, private_key=SecretStr(pem))
+
+
+@dataclass(frozen=True)
+class InstallationToken:
+    """A read-only installation access token. Keep it in memory only (NFR-SEC-1)."""
+
+    token: SecretStr = field(repr=False)
+    expires_at: datetime
+    permissions: Mapping[str, str]
+    repository_ids: tuple[int, ...]
+
+    def is_expired(self, now: datetime | None = None) -> bool:
+        """True if the token expires within ``TOKEN_EXPIRY_MARGIN``."""
+        now = now or datetime.now(UTC)
+        return now >= self.expires_at - TOKEN_EXPIRY_MARGIN
+
+    def auth_header(self) -> dict[str, str]:
+        """The Authorization header for GitHub API requests made with this token."""
+        return {"Authorization": f"Bearer {self.token.get_secret_value()}"}
+
+
+def create_app_jwt(credentials: GitHubAppCredentials, *, now: datetime | None = None) -> str:
+    """Sign a JWT that authenticates as the GitHub App itself."""
+    now = now or datetime.now(UTC)
+    claims = {
+        "iat": int((now - JWT_BACKDATE).timestamp()),
+        "exp": int((now + JWT_LIFETIME).timestamp()),
+        "iss": credentials.client_id,
+    }
+    try:
+        return jwt.encode(claims, credentials.private_key.get_secret_value(), algorithm="RS256")
+    except ValueError, TypeError, jwt.PyJWTError:
+        # Deliberately not chained: the original exception may describe the key material.
+        raise GitHubAppAuthError("GitHub App private key is not a valid RSA key") from None
+
+
+def mint_installation_token(
+    http: httpx.Client,
+    credentials: GitHubAppCredentials,
+    installation_id: int,
+    repository_ids: Sequence[int],
+    *,
+    api_url: str = "https://api.github.com",
+    api_version: str = "2026-03-10",
+    permissions: Mapping[str, str] = READ_ONLY_PERMISSIONS,
+    now: datetime | None = None,
+) -> InstallationToken:
+    """Exchange an App JWT for a read-only token limited to ``repository_ids``."""
+    _check_request(installation_id, repository_ids, permissions)
+    requested = dict(permissions)
+    repo_ids = tuple(repository_ids)
+
+    app_jwt = create_app_jwt(credentials, now=now)
+    url = f"{api_url.rstrip('/')}/app/installations/{installation_id}/access_tokens"
+    try:
+        response = http.post(
+            url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {app_jwt}",
+                "X-GitHub-Api-Version": api_version,
+                "User-Agent": USER_AGENT,
+            },
+            json={"repository_ids": list(repo_ids), "permissions": requested},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as exc:
+        raise GitHubAppAuthError(
+            f"Could not reach GitHub to mint an installation token ({type(exc).__name__})"
+        ) from None
+
+    if response.status_code != 201:
+        raise GitHubAppAuthError(
+            f"GitHub refused the installation token request (HTTP {response.status_code})",
+            status_code=response.status_code,
+        )
+    return _parse_token_response(response, requested, repo_ids, now=now)
+
+
+def _check_request(
+    installation_id: int, repository_ids: Sequence[int], permissions: Mapping[str, str]
+) -> None:
+    if isinstance(installation_id, bool) or not isinstance(installation_id, int):
+        raise ValueError("installation_id must be an integer")
+    if installation_id <= 0:
+        raise ValueError("installation_id must be positive")
+    if not repository_ids:
+        # An unscoped token could read every repository in the installation.
+        raise ValueError("At least one repository ID is required; unscoped tokens are not allowed")
+    if len(repository_ids) > MAX_REPOSITORIES_PER_TOKEN:
+        raise ValueError(f"At most {MAX_REPOSITORIES_PER_TOKEN} repositories per token")
+    for repo_id in repository_ids:
+        if isinstance(repo_id, bool) or not isinstance(repo_id, int) or repo_id <= 0:
+            raise ValueError("Repository IDs must be positive integers")
+    if not permissions:
+        raise ValueError("At least one permission is required")
+    for name, level in permissions.items():
+        if level != "read":
+            raise ValueError(
+                f"Permission {name!r}={level!r} refused: PRISM only requests read access"
+            )
+
+
+def _parse_token_response(
+    response: httpx.Response,
+    requested: dict[str, str],
+    repository_ids: tuple[int, ...],
+    *,
+    now: datetime | None,
+) -> InstallationToken:
+    try:
+        body: Any = response.json()
+    except ValueError:
+        raise GitHubAppAuthError("GitHub returned a token response that is not JSON") from None
+    if not isinstance(body, dict):
+        raise GitHubAppAuthError("GitHub returned an unexpected token response")
+
+    token = body.get("token")
+    expires_raw = body.get("expires_at")
+    granted = body.get("permissions")
+    if not isinstance(token, str) or not token:
+        raise GitHubAppAuthError("GitHub token response has no token")
+    if not isinstance(expires_raw, str):
+        raise GitHubAppAuthError("GitHub token response has no expiry time")
+    try:
+        expires_at = datetime.fromisoformat(expires_raw)
+    except ValueError:
+        raise GitHubAppAuthError("GitHub token response has an invalid expiry time") from None
+    if expires_at.tzinfo is None:
+        raise GitHubAppAuthError("GitHub token expiry time has no time zone")
+    if expires_at <= (now or datetime.now(UTC)):
+        raise GitHubAppAuthError("GitHub returned a token that has already expired")
+
+    # Fail closed: a token with more (or other) permissions than requested is not used.
+    if not isinstance(granted, dict) or granted != requested:
+        raise GitHubAppAuthError(
+            "GitHub granted different permissions than requested; token discarded"
+        )
+
+    return InstallationToken(
+        token=SecretStr(token),
+        expires_at=expires_at,
+        permissions=MappingProxyType(dict(granted)),
+        repository_ids=repository_ids,
+    )

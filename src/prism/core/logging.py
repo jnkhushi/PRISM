@@ -16,8 +16,13 @@ REDACTED = "[REDACTED]"
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # GitHub tokens: personal (ghp_), OAuth (gho_), user-to-server (ghu_),
     # installation/server-to-server (ghs_), refresh (ghr_), fine-grained PATs (github_pat_).
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), REDACTED),
+    # Since April 2026 GitHub also issues stateless installation tokens shaped
+    # ghs_<APP_ID>_<JWT>, which contain "_", "-" and "." after the prefix.
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_.\-]{20,}"), REDACTED),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), REDACTED),
+    # Bare JSON Web Tokens (for example a GitHub App JWT): three base64url parts, the first
+    # starting with "eyJ" because it encodes '{"'.
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), REDACTED),
     # Anthropic API keys.
     (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{10,}"), REDACTED),
     # Authorization headers. The token is removed but the scheme name stays.
