@@ -14,7 +14,8 @@ from datetime import datetime, timedelta
 
 import httpx
 from pydantic import SecretStr
-from sqlalchemy import delete, select
+from sqlalchemy import delete
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from prism.api.authz import permission_from_github
@@ -117,17 +118,20 @@ def sync_user_access(
         if gh_install.account_type not in SUPPORTED_ACCOUNT_TYPES:
             skipped += 1  # e.g. enterprise-level installations: out of MVP scope
             continue
-        install = db.execute(
-            select(Installation).where(Installation.github_installation_id == gh_install.id)
-        ).scalar_one_or_none()
-        if install is None:
-            install = Installation(github_installation_id=gh_install.id)
-            db.add(install)
-        install.account_login = gh_install.account_login
-        install.account_type = gh_install.account_type
-        install.permissions = dict(gh_install.permissions)
-        install.suspended_at = gh_install.suspended_at
-        db.flush()
+        # Upserts, not select-then-insert: two syncs can run at once (two requests from one
+        # user, or two users sharing an installation) and must not hit unique violations.
+        install_values = {
+            "account_login": gh_install.account_login,
+            "account_type": gh_install.account_type,
+            "permissions": dict(gh_install.permissions),
+            "suspended_at": gh_install.suspended_at,
+        }
+        install_id = db.execute(
+            pg_insert(Installation)
+            .values(id=uuid.uuid7(), github_installation_id=gh_install.id, **install_values)
+            .on_conflict_do_update(index_elements=["github_installation_id"], set_=install_values)
+            .returning(Installation.id)
+        ).scalar_one()
         installations += 1
         if gh_install.suspended_at is not None:
             continue  # no access through a suspended installation
@@ -138,25 +142,29 @@ def sync_user_access(
             )
             if permission is None:
                 continue
-            repo = db.execute(
-                select(Repository).where(Repository.github_repo_id == gh_repo.id)
-            ).scalar_one_or_none()
-            if repo is None:
-                repo = Repository(github_repo_id=gh_repo.id)
-                db.add(repo)
-            repo.installation_id = install.id
-            repo.full_name = gh_repo.full_name
-            repo.private = gh_repo.private
-            repo.default_branch = gh_repo.default_branch
-            db.flush()
-
-            access = db.get(RepoAccess, (user_id, repo.id))
-            if access is None:
-                access = RepoAccess(user_id=user_id, repository_id=repo.id)
-                db.add(access)
-            access.permission = permission
-            access.checked_at = now
-            seen_repo_ids.add(repo.id)
+            repo_values = {
+                "installation_id": install_id,
+                "full_name": gh_repo.full_name,
+                "private": gh_repo.private,
+                "default_branch": gh_repo.default_branch,
+            }
+            repo_id = db.execute(
+                pg_insert(Repository)
+                .values(id=uuid.uuid7(), github_repo_id=gh_repo.id, **repo_values)
+                .on_conflict_do_update(index_elements=["github_repo_id"], set_=repo_values)
+                .returning(Repository.id)
+            ).scalar_one()
+            db.execute(
+                pg_insert(RepoAccess)
+                .values(
+                    user_id=user_id, repository_id=repo_id, permission=permission, checked_at=now
+                )
+                .on_conflict_do_update(
+                    index_elements=["user_id", "repository_id"],
+                    set_={"permission": permission, "checked_at": now},
+                )
+            )
+            seen_repo_ids.add(repo_id)
 
     revoke = delete(RepoAccess).where(RepoAccess.user_id == user_id)
     if seen_repo_ids:
