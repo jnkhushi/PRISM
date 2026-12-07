@@ -29,7 +29,13 @@ uv run pre-commit install          # git hooks (first time only)
 uv run prism-api                   # API on http://127.0.0.1:8000/api/health
 ```
 
-The UI is a Streamlit thin client of the API (TECH_STACK D-14, approved 2026-12-07). It arrives later in Phase 1; the earlier React scaffold was removed.
+Then start the UI in a second terminal:
+
+```powershell
+uv run prism-ui                    # Streamlit UI on http://127.0.0.1:8501
+```
+
+The UI is a Streamlit thin client of the API (TECH_STACK D-14): it holds no secrets and makes no access decisions. Sign-in works once the GitHub App is registered and its settings are in `.env`; until then the landing page says sign-in is not configured. Design and security rules: `docs/UI_NOTES.md`.
 
 Tests that need Postgres use a separate `prism_test` database (`PRISM_TEST_DATABASE_URL`). Create it once:
 
@@ -53,6 +59,8 @@ uv run pre-commit run --all-files
 
 ```
 src/prism/      engine and API package (api, core, db, github; more modules arrive in later phases)
+src/prism_ui/   Streamlit UI (talks to the API over HTTP only)
+.streamlit/     Streamlit server and theme settings
 migrations/     Alembic database migrations
 tests/          pytest tests
 docs/           architecture and decision documents

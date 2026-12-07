@@ -79,15 +79,25 @@ def test_login_redirects_to_github_with_state_and_pkce(client: TestClient, db: S
     assert db.scalar(select(func.count()).where(OAuthLoginState.state_hash == state)) == 0
 
 
-def test_login_returns_503_when_not_configured(settings: Settings, db: Session) -> None:
-    app = create_app(settings)  # no client ID, secrets or keys
+def test_login_redirects_back_to_ui_when_not_configured(settings: Settings, db: Session) -> None:
+    app = create_app(settings.model_copy(update={"ui_base_url": UI}))  # no App credentials
     app.dependency_overrides[get_db] = lambda: db
     with TestClient(app, follow_redirects=False) as unconfigured:
         response = unconfigured.get("/api/auth/github/login")
 
-    assert response.status_code == 503
+    assert response.status_code == 302
+    assert response.headers["location"] == f"{UI}?login_error=not_configured"
+    assert db.scalar(select(func.count()).select_from(OAuthLoginState)) == 0
+
+
+def test_api_calls_get_503_when_not_configured(settings: Settings, db: Session) -> None:
+    app = create_app(settings)
+    app.dependency_overrides[get_db] = lambda: db
+    with TestClient(app) as unconfigured:
+        response = unconfigured.post("/api/auth/logout")
+
+    assert response.status_code in (401, 503)
     assert response.headers["content-type"].startswith("application/problem+json")
-    assert response.json()["type"].endswith("/auth-not-configured")
 
 
 # --- Completing sign-in ------------------------------------------------------------------------

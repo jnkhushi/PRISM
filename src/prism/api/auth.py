@@ -23,6 +23,8 @@ from prism.api.sessions import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
     STATE_COOKIE,
+    AuthKeys,
+    AuthNotConfiguredError,
     consume_login_state,
     create_session,
     csrf_token_for,
@@ -60,8 +62,13 @@ def _to_ui(settings: Settings, error: str | None = None) -> RedirectResponse:
 
 
 @router.get("/auth/github/login")
-def github_login(settings: SettingsDep, keys: AuthKeysDep, db: DbDep) -> RedirectResponse:
+def github_login(settings: SettingsDep, db: DbDep) -> RedirectResponse:
     """Start sign-in: remember a single-use state, then send the browser to GitHub."""
+    try:
+        AuthKeys.from_settings(settings)
+    except AuthNotConfiguredError:
+        # A browser navigation, not an API call: go back to the UI with a fixed message.
+        return _to_ui(settings, "not_configured")
     state, pkce = start_login(db, utcnow())
     db.commit()
     response = RedirectResponse(

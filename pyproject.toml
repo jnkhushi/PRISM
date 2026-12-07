@@ -12,15 +12,21 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "pyjwt[crypto]>=2.10",
     "sqlalchemy>=2.1.10",
+    "streamlit>=1.67",
     "uvicorn[standard]>=0.55.0",
 ]
 
 [project.scripts]
 prism-api = "prism.api.main:run"
+prism-ui = "prism_ui.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# Two top-level packages: the engine/API (prism) and the Streamlit thin client (prism_ui, D-14).
+module-name = ["prism", "prism_ui"]
 
 [dependency-groups]
 dev = [

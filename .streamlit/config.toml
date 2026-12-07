@@ -1,0 +1,27 @@
+# Streamlit settings for the PRISM UI (TECH_STACK D-14). Run from the repository root:
+#   uv run prism-ui
+
+[server]
+headless = true
+address = "127.0.0.1"
+port = 8501
+runOnSave = false
+
+[browser]
+# No usage telemetry to Streamlit's servers.
+gatherUsageStats = false
+
+[client]
+# Hide Streamlit's developer menu; show no Python tracebacks to users.
+toolbarMode = "minimal"
+showErrorDetails = "none"
+showSidebarNavigation = false
+
+[theme]
+base = "dark"
+primaryColor = "#22D3EE"
+backgroundColor = "#0A0B0D"
+secondaryBackgroundColor = "#111317"
+textColor = "#E8EAED"
+borderColor = "#23262D"
+codeFont = "monospace"

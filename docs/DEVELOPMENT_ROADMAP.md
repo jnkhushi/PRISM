@@ -84,7 +84,8 @@ gantt
 | GitHub user-token refresh (8 h expiry) | ✅ Done (simulated GitHub) | Row locked during refresh because GitHub refresh tokens are single use; any failure → `401 reauth-required` |
 | GitHub read client (`prism/github/rest.py`) | ✅ Done (simulated GitHub) | Pagination limited to the API host; strict repo-name and SHA validation; rate limits mapped |
 | Access sync + `/api/installations`, `/api/repositories`, `/api/repositories/{id}/pulls[/{number}]` | ✅ Done (simulated GitHub) | Revoked repos removed on sync; stale cache re-checked; every denial is 404; PR scope assessment (NFR-PERF-3, FR-PR-3) |
-| UI pages (Streamlit: sign-in → installations → repos → PRs → PR detail) | ⏳ Not started | Next deliverable (D-14) |
+| UI pages (Streamlit: sign-in → installations → repos → PRs → PR detail) | ✅ Done (fake API in tests; simulated GitHub in a browser check) | `src/prism_ui/`, Precision Noir theme. 29 AppTest view tests, 19 API-client tests, static boundary rules (NFR-SEC-9) and WCAG AA contrast computed from the CSS. Not yet used with a real GitHub sign-in. See `docs/UI_NOTES.md`. |
+| Concurrent access syncs | ✅ Fixed | Found during the UI check: two first-time syncs at once hit a unique violation (HTTP 500). Sync now uses Postgres upserts; regression test runs two real transactions. |
 | Remove React scaffold | ✅ Done | Recoverable from commit `7188010` |
 
 ### P2 — Scanner pipeline = Baseline A (2–3 weeks)
