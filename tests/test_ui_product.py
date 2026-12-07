@@ -147,12 +147,29 @@ def test_production_demo_needs_no_api() -> None:
     assert config_problem(_settings(environment="production", demo_mode=True)) is None
 
 
+@pytest.mark.parametrize("environment", ["development", "production"])
+def test_remote_page_with_local_api_is_refused(environment: str) -> None:
+    # An unconfigured public deploy must not hand visitors a link to 127.0.0.1.
+    problem = config_problem(_settings(environment=environment), "prism.streamlit.app")
+    assert problem is not None
+    assert "no API configured" in problem
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", None])
+def test_local_page_with_local_api_is_allowed(host: str | None) -> None:
+    assert config_problem(_settings(), host) is None
+
+
+def test_remote_page_in_demo_mode_is_allowed() -> None:
+    assert config_problem(_settings(demo_mode=True), "prism.streamlit.app") is None
+
+
 def test_misconfigured_production_shows_error_and_calls_nothing(
     monkeypatch: pytest.MonkeyPatch, fake: FakePrismApi
 ) -> None:
     monkeypatch.setenv("PRISM_UI_ENVIRONMENT", "production")
     html = _html(_run())
-    assert "PRISM is not configured for production" in html
+    assert "PRISM is not configured for this deployment" in html
     assert fake.requests == []
 
 
@@ -294,6 +311,23 @@ def test_demo_pull_detail_has_no_github_link(demo_mode: None) -> None:
     assert "Too large: refused or scanners-only" in html
     assert "Coverage-limited" in html  # 60 of 86 files returned
     assert all(e.proto.label != "Open on GitHub" for e in at.get("link_button"))
+
+
+def test_demo_copy_does_not_imply_a_github_connection(demo_mode: None) -> None:
+    at = _run()
+    next(b for b in at.button if b.label == "Start review: explore the demo").click().run()
+    pages = [_html(at)]
+    at.query_params["repo"] = "00000000-0000-7000-8000-00000000d101"
+    at.query_params["pr"] = "118"
+    at.run()
+    assert not at.exception
+    pages.append(_html(at))
+    for html in pages:
+        assert "GitHub says you have access" not in html
+        assert "Re-checked with GitHub" not in html
+        assert "line counts from GitHub" not in html
+    assert "Fictional demo repositories" in pages[0]
+    assert "Fictional demo files" in pages[1]
 
 
 def test_demo_sign_out_returns_to_landing(demo_mode: None) -> None:

@@ -8,6 +8,7 @@ views can be bookmarked and the browser's back button works.
 import uuid
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import streamlit as st
 
@@ -46,13 +47,22 @@ LATER_VIEWS: dict[str, str] = {
 }
 
 
+def page_host() -> str | None:
+    """The host the browser loaded this page from, or None outside a live session."""
+    try:
+        url = st.context.url
+    except Exception:  # bare script or test runs without a browser session
+        return None
+    return urlsplit(url).hostname if url else None
+
+
 def run() -> None:
     theme.inject()
     settings = get_ui_settings()
-    problem = config_problem(settings)
+    problem = config_problem(settings, page_host())
     if problem is not None:
         ui.topbar()
-        ui.notice("PRISM is not configured for production", problem, "danger")
+        ui.notice("PRISM is not configured for this deployment", problem, "danger")
         return
     if settings.demo_mode:
         ui.demo_banner()
@@ -173,7 +183,7 @@ def header(client: PrismApi, me: MeResponse) -> None:
     left, right = st.columns([5, 2], vertical_alignment="center")
     with left:
         ui.topbar()
-    with right:
+    with right, st.container(key="prism-account"):
         who, out = st.columns([3, 2], vertical_alignment="center")
         who.text(f"@{me.user.login}")  # GitHub login: plain text only
         if out.button("Sign out", width="stretch"):
@@ -199,7 +209,9 @@ NAV: tuple[tuple[str, str | None], ...] = (
 
 def nav() -> None:
     current = st.query_params.get("view")
-    cols = st.columns(len(NAV))
+    # The key gives the block a CSS class so narrow screens get a grid, not six stacked rows.
+    with st.container(key="prism-nav"):
+        cols = st.columns(len(NAV))
     for col, (label, view) in zip(cols, NAV, strict=True):
         active = current == view
         if col.button(
@@ -271,14 +283,18 @@ def later_view(view: str) -> None:
 
 
 def repositories_view(client: PrismApi) -> None:
-    ui.section(
-        "Repositories",
-        "Repositories where the PRISM GitHub App is installed and GitHub says you have access.",
-    )
+    demo_mode = get_ui_settings().demo_mode
+    if demo_mode:
+        ui.section("Repositories", "Fictional demo repositories. No GitHub App is connected.")
+    else:
+        ui.section(
+            "Repositories",
+            "Repositories where the PRISM GitHub App is installed and GitHub says you have access.",
+        )
     # The demo has no GitHub connection, so it offers no refresh.
-    refresh = False if get_ui_settings().demo_mode else st.button("Refresh from GitHub")
+    refresh = False if demo_mode else st.button("Refresh from GitHub")
     try:
-        with st.spinner("Checking your access on GitHub…"):
+        with st.spinner("Loading repositories…"):
             installs = client.installations(refresh=refresh)
             repos = client.repositories()
     except ApiError as exc:
@@ -295,7 +311,7 @@ def repositories_view(client: PrismApi) -> None:
         ui.stat_card(
             "Access checked",
             _ago(checked) if checked else None,
-            hint="Re-checked with GitHub every 10 minutes",
+            hint=None if demo_mode else "Re-checked with GitHub every 10 minutes",
             unavailable_reason="not checked yet",
         )
 
@@ -408,7 +424,12 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
             ui.stat_card(label, value)
 
     _scope_coverage(pr)
-    ui.section("Changed files", "Names and line counts from GitHub. Diff text is not loaded here.")
+    if get_ui_settings().demo_mode:
+        ui.section("Changed files", "Fictional demo files. Diff text is not loaded here.")
+    else:
+        ui.section(
+            "Changed files", "Names and line counts from GitHub. Diff text is not loaded here."
+        )
     st.dataframe(
         (
             {

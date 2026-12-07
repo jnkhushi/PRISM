@@ -377,6 +377,13 @@ code, pre, .prism-mono {
   color: var(--prism-text);
   font-size: 0.85rem;
 }
+/* Sticky on the banner alone does nothing: Streamlit wraps it in a container exactly its
+   height. Pin that wrapper instead so the label stays on screen while the page scrolls. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] .prism-demo-banner) {
+  position: sticky;
+  top: var(--prism-space-2);
+  z-index: 100;
+}
 .prism-demo-banner strong { color: var(--prism-warn); font-family: var(--prism-font-mono); letter-spacing: 0.1em; }
 
 /* Streamlit's Markdown styles indent lists; these two lists are grids, not bullets. */
@@ -400,6 +407,26 @@ ol.prism-workflow > li, ol.prism-pipeline > li { margin: 0 !important; }
 
 @media (max-width: 640px) {
   .prism-hero { padding-top: var(--prism-space-8); }
+  /* Streamlit stacks columns on phones; the nav and account row read better as grids. */
+  .st-key-prism-nav [data-testid="stHorizontalBlock"] {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--prism-space-2) !important;
+  }
+  .st-key-prism-account [data-testid="stHorizontalBlock"] {
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center;
+  }
+  .st-key-prism-nav [data-testid="stColumn"],
+  .st-key-prism-account [data-testid="stColumn"] {
+    width: auto !important;
+    min-width: 0 !important;
+    flex: 1 1 0 !important;
+  }
+  .st-key-prism-nav button { padding: var(--prism-space-1) var(--prism-space-2); min-height: 2.25rem; }
+  .st-key-prism-nav button p { font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prism-demo-banner { flex-direction: column; align-items: flex-start; gap: 2px; padding: var(--prism-space-2) var(--prism-space-3); font-size: 0.75rem; line-height: 1.35; }
   .prism-workflow { grid-template-columns: 1fr 1fr; }
   .prism-pipeline { grid-template-columns: repeat(3, 1fr); }
   .prism-card { padding: var(--prism-space-3) var(--prism-space-4); }

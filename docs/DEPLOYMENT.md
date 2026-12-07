@@ -27,13 +27,11 @@ Prepared in the repository:
 
 Your steps:
 
-1. Create a **private** GitHub repository for PRISM and push `main`. The repository has no
-   remote yet, and pushing is your decision. `.env` is git-ignored; check `git status` shows
+1. Push `main` to the GitHub repository (https://github.com/jnkhushi/PRISM, public by
+   choice). `.env` and `.streamlit/secrets.toml` are git-ignored; check `git status` shows
    no secrets before pushing.
-2. Sign in at https://share.streamlit.io with GitHub (Community Cloud reads private
-   repositories through a read-only deploy key and needs admin rights on the repository).
-   Create an app from the repository, branch `main`, main file path `streamlit_app.py`, and
-   set who may view it.
+2. Sign in at https://share.streamlit.io with GitHub. Create an app from the repository,
+   branch `main`, main file path `streamlit_app.py`.
 3. Under *Advanced settings*, choose Python 3.14 and paste these secrets:
 
    ```toml
@@ -44,6 +42,11 @@ Your steps:
    No other secret is needed: the demo never contacts an API or GitHub.
 4. Deploy. Then check that every page shows the **DEMO DATA** banner and that the
    repositories are `example-org/...`.
+
+If the app was deployed without these secrets, add them later under the app's
+*Settings → Secrets* and save; the app restarts with them. Until then the landing page shows
+"PRISM is not configured for this deployment" instead of a sign-in link: a UI served from a
+non-local address refuses an API URL that points at localhost.
 
 What the demo shows: the landing page, fictional repositories, pull requests and PR detail
 (scope, coverage, size limits), and the honest "not built yet" pages. It shows no findings,

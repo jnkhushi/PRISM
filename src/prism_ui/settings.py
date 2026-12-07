@@ -32,9 +32,23 @@ class UISettings(BaseSettings):
     request_timeout_seconds: float = 30.0
 
 
-def config_problem(settings: UISettings) -> str | None:
-    """Why this configuration must not run, or None. Checked before any API call."""
-    if settings.environment != "production" or settings.demo_mode:
+def config_problem(settings: UISettings, page_host: str | None = None) -> str | None:
+    """Why this configuration must not run, or None. Checked before any API call.
+
+    ``page_host`` is the host the browser loaded the UI from, when known. A UI served from
+    another machine with an API URL on localhost would hand visitors a link to their own
+    computer (an unconfigured public deploy), so that is refused in any environment.
+    """
+    if settings.demo_mode:
+        return None
+    if page_host and page_host.lower() not in LOCAL_HOSTS:
+        api_host = (urlsplit(settings.public_api_url).hostname or "").lower()
+        if api_host in LOCAL_HOSTS:
+            return (
+                "This deployment has no API configured. Set PRISM_UI_DEMO_MODE for the "
+                "labelled demo, or PRISM_UI_PUBLIC_API_URL for a real API."
+            )
+    if settings.environment != "production":
         return None
     for name in ("api_url", "public_api_url"):
         parts = urlsplit(getattr(settings, name))
