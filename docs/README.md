@@ -14,3 +14,8 @@ Read them in this order:
 8. [EVALUATION_PLAN.md](EVALUATION_PLAN.md)
 9. [TECH_STACK_DECISIONS.md](TECH_STACK_DECISIONS.md): one decision record per technology choice
 10. [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md): phases, risks, what's left out of the MVP, and **the decisions that need approval**
+
+Working documents (not part of the approved set):
+
+- [P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md): scanner licence decision (O2, closed) and Anthropic data terms (O3, pending your approval)
+- [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md): proposed switch from React to Streamlit (pending your approval)

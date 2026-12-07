@@ -71,6 +71,19 @@ gantt
 - UI: login → installations → repos → open PRs → PR detail (changed files).
 - **Exit:** a user sees only their accessible repos/PRs; authz tests pass.
 
+#### P1 status (updated 2026-12-07)
+
+| Item | Status | Notes |
+|---|---|---|
+| App JWT + installation token minting (`prism/github/app_auth.py`) | ✅ Done (tested against a mocked GitHub) | Tokens scoped to repo IDs, read-only, fail closed on other permissions. Not yet run against real GitHub. |
+| Log scrubber: stateless `ghs_<APP_ID>_<JWT>` tokens and bare JWTs | ✅ Done | Format introduced by GitHub in April 2026 |
+| Identity tables + migration `f76533b05407` | ✅ Done | users, installations, repositories, repo_access. Applied to the dev database. |
+| `repo_access` authorization + negative tests (`prism/api/authz.py`) | ✅ Done | 26 Postgres-backed tests |
+| Register the GitHub App | ⛔ Blocked: needs your GitHub account | Read-only permissions (D-04) |
+| User sign-in (OAuth + PKCE), sessions, CSRF | ⏳ Pending your approval | Shape depends on the UI decision ([PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md)) |
+| GitHub read client (installations, repos, PRs, changed files) | ⏳ Not started | UI-independent; next after sign-in design is settled |
+| UI pages | ⏳ Pending your approval | React (approved) vs Streamlit (proposed) |
+
 ### P2 — Scanner pipeline = Baseline A (2–3 weeks)
 - Job queue (Postgres, leases, reaper), worker process, audit state machine, SSE events.
 - Safe tarball fetch + extractor (path traversal tests), workspace lifecycle.
