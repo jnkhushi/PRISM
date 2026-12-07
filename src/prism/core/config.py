@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     # Example: postgresql+psycopg://prism:<password>@127.0.0.1:5432/prism
     # (use 127.0.0.1 rather than localhost on Windows: see .env.example)
     database_url: SecretStr
+    # Separate database for tests that need Postgres. Its name must end in "_test": the test
+    # fixtures drop and recreate every table in it. Unset = those tests are skipped.
+    test_database_url: SecretStr | None = None
 
     # Origins allowed to call the API directly from a browser. In development the Vite server
     # proxies /api, so the browser normally makes same-origin requests and CORS is not used.
