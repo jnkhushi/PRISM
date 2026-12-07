@@ -80,8 +80,9 @@ gantt
 | Identity tables + migration `f76533b05407` | ✅ Done | users, installations, repositories, repo_access. Applied to the dev database. |
 | `repo_access` authorization + negative tests (`prism/api/authz.py`) | ✅ Done | 26 Postgres-backed tests |
 | Register the GitHub App | ⛔ Blocked: needs your GitHub account | Read-only permissions (D-04) |
-| User sign-in (OAuth + PKCE), sessions, CSRF | 🔄 In progress | FastAPI side, per D-14 Option B |
-| GitHub read client (installations, repos, PRs, changed files) | ⏳ Not started | UI-independent; next after sign-in design is settled |
+| User sign-in (OAuth + PKCE), sessions, CSRF, `/api/me`, sign-out | ✅ Done (tested against a simulated GitHub) | Migration `8d432233f12c`: sessions, github_user_tokens (AES-256-GCM), oauth_login_states, audit_log. Live API checked: `/api/me` 401, login 503 until the App is registered. |
+| GitHub user-token refresh (8 h expiry) | ⏳ Not started | Needed by the read client |
+| GitHub read client (installations, repos, PRs, changed files) | ⏳ Not started | Next deliverable |
 | UI pages (Streamlit: sign-in → installations → repos → PRs → PR detail) | ⏳ Not started | Approved (D-14); after the read client |
 | Remove React scaffold | ✅ Done | Recoverable from commit `7188010` |
 

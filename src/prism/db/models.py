@@ -1,9 +1,8 @@
-"""ORM models. Phase 1: identity and repository access (DATA_MODEL §2 "Identity & access").
-
-``sessions`` and ``github_user_tokens`` are not here yet: how sign-in works depends on the
-pending UI decision (React SPA vs Streamlit), and those tables follow from it.
+"""ORM models. Phase 1: identity, sign-in and repository access (DATA_MODEL §2).
 
 Primary keys are UUIDv7 (time-ordered), generated in Python with ``uuid.uuid7()``.
+Secrets are never stored in plain text: session IDs and OAuth ``state`` values as SHA-256
+hashes, GitHub user tokens encrypted with AES-256-GCM (``prism.core.crypto.TokenCipher``).
 """
 
 import uuid
@@ -15,6 +14,9 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Identity,
+    LargeBinary,
+    SmallInteger,
     String,
     Text,
     func,
@@ -121,3 +123,71 @@ class RepoAccess(Base):
     )
     permission: Mapped[str] = mapped_column(String(16), nullable=False)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class GitHubUserToken(Base):
+    """A user's GitHub user-to-server tokens, encrypted. Never returned by any API."""
+
+    __tablename__ = "github_user_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    access_token_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary)
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refresh_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    key_version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class UserSession(Base):
+    """A signed-in browser. Only the SHA-256 hash of the cookie value is stored."""
+
+    __tablename__ = "sessions"
+
+    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OAuthLoginState(Base):
+    """A sign-in that has started but not finished. Single use, expires after 10 minutes."""
+
+    __tablename__ = "oauth_login_states"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code_verifier: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
+
+
+class AuditLogEntry(Base):
+    """Append-only record of security-relevant actions (NFR-SEC-6). No secrets, no code."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    ts: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(64))
+    ip_prefix: Mapped[str | None] = mapped_column(String(64))
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict, server_default="{}"
+    )

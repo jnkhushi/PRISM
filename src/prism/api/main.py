@@ -1,14 +1,18 @@
 """FastAPI application for the ``prism-api`` process.
 
-``create_app`` builds the app and ``run`` starts it under uvicorn. Phase 0 exposes only
-``/api/health``. Readiness checks (database, worker heartbeat) come with those components.
+``create_app`` builds the app and ``run`` starts it under uvicorn. Readiness checks (database,
+worker heartbeat) come with those components.
 """
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 from prism import __version__
+from prism.api.auth import router as auth_router
+from prism.api.problems import install_problem_handler
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
 
@@ -23,14 +27,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url="/api/docs",
         redoc_url=None,
     )
+    app.state.settings = settings
+    # create_engine does not connect yet; the first request that needs the database does.
+    engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
+    app.state.session_factory = sessionmaker(engine, expire_on_commit=False)
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=True,  # the session cookie (Phase 1) has to be sent cross-origin in dev
+        allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "X-CSRF-Token"],
     )
+    install_problem_handler(app)
+    app.include_router(auth_router)
 
     @app.get("/api/health", tags=["ops"])
     def health() -> dict[str, str]:

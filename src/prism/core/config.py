@@ -53,6 +53,21 @@ class Settings(BaseSettings):
     # listed by GitHub (checked 2026-12-07); 2022-11-28 is supported until 2028-03-10.
     github_api_version: str = "2026-03-10"
 
+    # GitHub sign-in (OAuth web flow with PKCE, REQUIREMENTS FR-AUTH-1).
+    github_app_client_secret: SecretStr | None = None
+    github_web_url: str = "https://github.com"
+    # Must match a callback URL registered on the GitHub App exactly.
+    github_oauth_redirect_url: str = "http://127.0.0.1:8000/api/auth/github/callback"
+    # Where the browser goes after sign-in. Fixed here, never taken from the request.
+    ui_base_url: str = "http://127.0.0.1:8501"
+
+    # Sessions. Both keys are 32 random bytes, URL-safe base64 (see .env.example).
+    # session_secret derives CSRF tokens; token_encryption_key encrypts GitHub user tokens.
+    session_secret: SecretStr | None = None
+    token_encryption_key: SecretStr | None = None
+    # Secure cookies are only sent over HTTPS. Turn off for plain-http local development only.
+    session_cookie_secure: bool = True
+
     # Master switch for calls to the LLM provider (REQUIREMENTS NFR-SEC-8). Off by default.
     # Phase 4's LLM client must refuse to call the API unless this is true.
     llm_enabled: bool = False
