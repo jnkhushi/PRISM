@@ -4,6 +4,17 @@
 !.env.example
 *.pem
 *.key
+# Streamlit secrets (Community Cloud secrets are set in its web UI, never committed)
+.streamlit/secrets.toml
+
+# Local data, backups and logs
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.bundle
+*.log
+data/
 
 # Python
 __pycache__/
