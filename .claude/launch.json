@@ -4,15 +4,31 @@
     {
       "name": "prism-api",
       "runtimeExecutable": "uv",
-      "runtimeArgs": ["run", "prism-api"],
+      "runtimeArgs": [
+        "run",
+        "prism-api"
+      ],
       "port": 8000
     },
     {
       "name": "prism-ui",
       "runtimeExecutable": "uv",
-      "runtimeArgs": ["run", "prism-ui"],
+      "runtimeArgs": [
+        "run",
+        "prism-ui"
+      ],
       "port": 8501,
       "url": "http://127.0.0.1:8501"
+    },
+    {
+      "name": "prism-ui-demo",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": [
+        "/c",
+        "set PRISM_UI_DEMO_MODE=true&& uv run streamlit run streamlit_app.py --server.port 8502 --server.headless true"
+      ],
+      "port": 8502,
+      "url": "http://127.0.0.1:8502"
     }
   ]
 }

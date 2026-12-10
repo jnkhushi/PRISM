@@ -1,0 +1,57 @@
+# PRISM-owned Opengrep rules for Python (TECH_STACK D-08).
+# Written for PRISM; licensed under the repository's MIT licence. No rule here is copied from
+# the Semgrep registry or any other rule source.
+rules:
+  - id: prism.python.command-injection.shell-true-dynamic
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A subprocess runs through the shell with a command built at runtime. If any part of
+      the command comes from input, an attacker can run arbitrary commands.
+    metadata:
+      cwe: "CWE-78"
+      category: INJECTION_COMMAND
+      origin: PRISM
+      licence: MIT
+    patterns:
+      - pattern: subprocess.$FUNC($CMD, ..., shell=True, ...)
+      - pattern-not: subprocess.$FUNC("...", ..., shell=True, ...)
+
+  - id: prism.python.sql-injection.formatted-query
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A SQL query is built with string formatting or concatenation and then executed.
+      Use parameterised queries instead.
+    metadata:
+      cwe: "CWE-89"
+      category: INJECTION_SQL
+      origin: PRISM
+      licence: MIT
+    pattern-either:
+      - pattern: |
+          $QUERY = "..." % $ARG
+          ...
+          $CURSOR.execute($QUERY, ...)
+      - pattern: |
+          $QUERY = "..." + $ARG
+          ...
+          $CURSOR.execute($QUERY, ...)
+      - pattern: $CURSOR.execute("..." % $ARG, ...)
+      - pattern: $CURSOR.execute("..." + $ARG, ...)
+      - pattern: $CURSOR.execute(f"...", ...)
+
+  - id: prism.python.deserialization.pickle-loads
+    languages: [python]
+    severity: WARNING
+    message: >-
+      pickle.loads can run arbitrary code while deserialising. Never unpickle data that
+      could come from outside the process.
+    metadata:
+      cwe: "CWE-502"
+      category: UNSAFE_DESERIALIZATION
+      origin: PRISM
+      licence: MIT
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)

@@ -343,7 +343,7 @@ code, pre, .prism-mono {
   padding: 0;
   margin: var(--prism-space-2) 0 var(--prism-space-4);
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   gap: var(--prism-space-2);
 }
 .prism-stage {
@@ -360,6 +360,7 @@ code, pre, .prism-mono {
 .prism-stage strong { color: var(--prism-text); }
 .prism-stage.is-done { border-color: var(--prism-ok); }
 .prism-stage.is-running { border-color: var(--prism-accent); }
+.prism-stage.is-partial { border-color: var(--prism-warn); }
 .prism-stage.is-failed, .prism-stage.is-timed_out { border-color: var(--prism-danger); }
 .prism-stage.is-unavailable, .prism-stage.is-skipped { border-style: dashed; }
 

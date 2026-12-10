@@ -6,15 +6,18 @@ the demo exercises the real pages. Rules:
 
 - Every page shows the "DEMO DATA" banner (views.run).
 - Names are fictional (``example-org``); links point nowhere real except GitHub's homepage.
-- Only Phase 1 data exists here (repositories, pull requests, changed files). There are no
-  findings, scans or evaluation results, because the engine does not produce them yet, and
-  inventing them would misrepresent what PRISM does.
+- The fictional repositories and pull requests above carry no findings: nothing invents them.
+- The sample pull request (a fixture, labelled as such) is reviewed by the real engine through
+  ``prism.review.demo_backend``: findings come from that run, with the scanner step replayed
+  from a recorded run of the real scanner image (decision D1). There are no evaluation results.
 """
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+
+import prism.review.demo_backend as demo_backend
 
 DEMO_SESSION = "demo-session-not-a-real-cookie-000000"
 DEMO_API_URL = "https://demo.invalid"
@@ -214,7 +217,13 @@ def _routes() -> dict[str, Any]:
     }
 
 
-def handler(request: httpx.Request) -> httpx.Response:
+def handler(
+    request: httpx.Request, reviews: dict[str, dict[str, Any]] | None = None
+) -> httpx.Response:
+    if reviews is not None:
+        reviewed = demo_backend.handle(request, reviews)
+        if reviewed is not None:
+            return reviewed
     key = f"{request.method} {request.url.path}"
     routes = _routes()
     if key not in routes:
@@ -227,5 +236,7 @@ def handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(204) if body is None else httpx.Response(200, json=body)
 
 
-def transport() -> httpx.MockTransport:
-    return httpx.MockTransport(handler)
+def transport(reviews: dict[str, dict[str, Any]] | None = None) -> httpx.MockTransport:
+    """The demo API. ``reviews`` is this visitor's review store (kept in session state)."""
+    store = {} if reviews is None else reviews
+    return httpx.MockTransport(lambda request: handler(request, store))

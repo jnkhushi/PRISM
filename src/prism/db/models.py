@@ -1,4 +1,4 @@
-"""ORM models. Phase 1: identity, sign-in and repository access (DATA_MODEL §2).
+"""ORM models: identity, sign-in, repository access (Phase 1) and reviews (DATA_MODEL §2).
 
 Primary keys are UUIDv7 (time-ordered), generated in Python with ``uuid.uuid7()``.
 Secrets are never stored in plain text: session IDs and OAuth ``state`` values as SHA-256
@@ -11,15 +11,19 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Identity,
+    Index,
+    Integer,
     LargeBinary,
     SmallInteger,
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -191,3 +195,126 @@ class AuditLogEntry(Base):
     details: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, nullable=False, default=dict, server_default="{}"
     )
+
+
+# --- Reviews (Phase 2 slice: fixture audits, decision D4) -----------------------------------
+
+AUDIT_TERMINAL = ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED")
+
+
+class Audit(Base):
+    """One review of one pull request at one pinned head. Fixture audits say so in ``source``."""
+
+    __tablename__ = "audits"
+    __table_args__ = (
+        CheckConstraint("source IN ('FIXTURE', 'GITHUB')", name="source"),
+        # FR-AUD-6: one active audit per requester, fixture and head content.
+        Index(
+            "uq_audits_active",
+            "requested_by",
+            "fixture_id",
+            "head_sha",
+            unique=True,
+            postgresql_where=text("status NOT IN ('COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    requested_by: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    fixture_id: Mapped[str | None] = mapped_column(String(64))
+    repository: Mapped[str] = mapped_column(String(GITHUB_FULL_NAME_MAX), nullable=False)
+    pr_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    pr_title: Mapped[str] = mapped_column(Text, nullable=False)  # untrusted
+    base_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED")
+    current_stage: Mapped[str | None] = mapped_column(String(24))
+    is_partial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    scanner_mode: Mapped[str | None] = mapped_column(String(16))
+    toolchain: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Job(Base):
+    """Postgres-backed queue entry (TECH_STACK D-06): claimed with SKIP LOCKED, leased."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_state_created_at", "state", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audits.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    state: Mapped[str] = mapped_column(String(8), nullable=False, default="READY")
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class AuditEvent(Base):
+    """Stage progress for polling. Holds no code and no secrets."""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audits.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    stage: Mapped[str] = mapped_column(String(24), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    detail: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+
+
+class ScannerRunRow(Base):
+    __tablename__ = "scanner_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audits.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    tool: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)  # engine ScannerRun
+
+
+class FindingRow(Base):
+    """A final finding. ``payload`` is the engine's Finding; the columns are for filtering."""
+
+    __tablename__ = "findings"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audits.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    public_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    severity: Mapped[str] = mapped_column(String(10), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    start_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    introduced: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+class Report(Base):
+    __tablename__ = "reports"
+
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audits.id", ondelete="CASCADE"), primary_key=True
+    )
+    report_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    generated_at: Mapped[datetime] = _created_at()

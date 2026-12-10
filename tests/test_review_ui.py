@@ -1,0 +1,310 @@
+"""Review pages end to end: the public demo runs the real engine; API states render honestly."""
+
+import json
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from streamlit.testing.v1 import AppTest
+from ui_fake import FakePrismApi
+
+import prism_ui.session as ui_session
+from prism.api.schemas import AuditOut, AuditsResponse, FindingsResponse, FixturesResponse
+from prism.review import demo_backend
+from prism_ui.settings import get_ui_settings
+
+APP = Path(__file__).resolve().parents[1] / "src" / "prism_ui" / "app.py"
+SECRET = "Zq7Lp2Vx9KtR4mWc8YhB3nJd6FsG1aQe"
+
+
+@pytest.fixture(autouse=True)
+def fresh_settings() -> Iterator[None]:
+    get_ui_settings.cache_clear()
+    yield
+    get_ui_settings.cache_clear()
+
+
+def _html(at: AppTest) -> str:
+    return "\n".join(e.proto.body for e in at.get("html") if not e.proto.body.startswith("<style>"))
+
+
+def _visible_text(at: AppTest) -> str:
+    parts = [t.value for t in at.text] + [c.value for c in at.code] + [_html(at)]
+    return "\n".join(parts)
+
+
+def _click(at: AppTest, label: str) -> AppTest:
+    next(b for b in at.button if b.label == label).click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+# --- Demo backend (in-process API used on Community Cloud) --------------------------------------
+
+
+def _demo_client(store: dict[str, dict[str, Any]]) -> httpx.Client:
+    return httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: demo_backend.handle(r, store) or httpx.Response(599)
+        ),
+        base_url="http://demo.invalid",
+    )
+
+
+def test_demo_backend_speaks_the_api_schemas() -> None:
+    store: dict[str, dict[str, Any]] = {}
+    with _demo_client(store) as client:
+        FixturesResponse.model_validate(client.get("/api/fixtures").json())
+        created = client.post("/api/audits", json={"fixture_id": "sample-pr-1"})
+        assert created.status_code == 202
+        audit = AuditOut.model_validate(created.json())
+        detail = AuditOut.model_validate(client.get(f"/api/audits/{audit.id}").json())
+        assert detail.status == "COMPLETED" and detail.scanner_mode == "RECORDED"
+        assert [e.stage for e in detail.events][-1] == "REPORTING"
+        findings = FindingsResponse.model_validate(
+            client.get(f"/api/audits/{audit.id}/findings").json()
+        )
+        assert len(findings.items) == sum(detail.counts.values()) > 0
+        AuditsResponse.model_validate(client.get("/api/audits").json())
+        md = client.get(f"/api/audits/{audit.id}/report.md")
+        assert md.headers["content-type"].startswith("text/markdown")
+        assert SECRET not in md.text + client.get(f"/api/audits/{audit.id}/report.json").text
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "status"),
+    [
+        ("GET", f"/api/audits/{uuid.uuid4()}", None, 404),
+        ("GET", "/api/fixtures/unknown", None, 404),
+        ("POST", "/api/audits", {"fixture_id": "unknown"}, 404),
+        ("POST", "/api/audits", {"nope": 1}, 422),
+    ],
+)
+def test_demo_backend_refuses_bad_requests(
+    method: str, path: str, body: dict[str, Any] | None, status: int
+) -> None:
+    with _demo_client({}) as client:
+        assert client.request(method, path, json=body).status_code == status
+
+
+def test_demo_reviews_are_per_visitor_and_bounded() -> None:
+    mine: dict[str, dict[str, Any]] = {}
+    theirs: dict[str, dict[str, Any]] = {}
+    with _demo_client(mine) as client:
+        audit_id = client.post("/api/audits", json={"fixture_id": "sample-pr-1"}).json()["id"]
+    with _demo_client(theirs) as client:
+        assert client.get(f"/api/audits/{audit_id}").status_code == 404
+        assert client.get("/api/audits").json()["items"] == []
+    with _demo_client(mine) as client:
+        for _ in range(demo_backend.MAX_STORED_REVIEWS + 3):
+            client.post("/api/audits", json={"fixture_id": "sample-pr-1"})
+    assert len(mine) == demo_backend.MAX_STORED_REVIEWS
+
+
+# --- Demo UI: a recruiter's path ------------------------------------------------------------------
+
+
+@pytest.fixture
+def demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    def no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"demo mode made a network call: {request.url}")
+
+    monkeypatch.setenv("PRISM_UI_DEMO_MODE", "true")
+    monkeypatch.setenv("PRISM_UI_ENVIRONMENT", "production")
+    monkeypatch.setattr(ui_session, "transport_override", httpx.MockTransport(no_network))
+    yield
+
+
+def _demo_review() -> AppTest:
+    at = AppTest.from_file(str(APP), default_timeout=60)
+    at.run()
+    _click(at, "Start review: explore the demo")
+    _click(at, "Sample PR")
+    assert "Fixture pull request" in _html(at)
+    return _click(at, "Start review")
+
+
+def test_demo_review_runs_the_engine_and_shows_real_progress(demo_mode: None) -> None:
+    at = _demo_review()
+    html = _html(at)
+    assert at.query_params["view"] == "review"
+    assert html.count("Done</span>") == 7  # every stage reported by the pipeline itself
+    assert "Scanner step replayed" in html
+    assert "Fixture review: not a GitHub pull request" in html
+    assert "Review completed" in html
+    scanners = at.dataframe[0].value
+    assert list(scanners["Tool"]) == ["bandit", "opengrep", "gitleaks"]
+    assert list(scanners["Status"]) == ["SUCCEEDED"] * 3
+    events = at.dataframe[-1].value
+    assert list(events["Stage"])[0] == "INTAKE" and list(events["Stage"])[-1] == "REPORTING"
+
+
+def test_demo_findings_show_evidence_and_reasons(demo_mode: None) -> None:
+    at = _click(_demo_review(), "View findings")
+    table = at.dataframe[0].value
+    assert len(table) >= 1 and set(table["Verdict"]) <= {
+        "CONFIRMED",
+        "NEEDS_REVIEW",
+        "INCONCLUSIVE",
+        "REJECTED",
+    }
+    text = _visible_text(at)
+    assert "Rule trace (deterministic)" in [c.value for c in at.caption]
+    assert "evidence_gate:pass" in text
+    assert ">   12" in text  # the flagged line, numbered, from the audited head
+    assert SECRET not in text
+
+    at.selectbox[0].select("CONFIRMED").run()
+    assert list(at.dataframe[0].value["Verdict"]) == ["CONFIRMED"]
+    assert "refunds/settings.py" in "".join(at.dataframe[0].value["Location"])
+    assert "«redacted»" in _visible_text(at)
+    assert SECRET not in _visible_text(at)
+
+
+def test_demo_export_offers_both_reports(demo_mode: None) -> None:
+    at = _click(_demo_review(), "Export report")
+    labels = [d.proto.label for d in at.get("download_button")]
+    assert labels == ["Download JSON", "Download Markdown"]
+    preview = at.code[-1].value
+    assert preview.startswith("# PRISM review report")
+    assert "Fixture review" in preview and SECRET not in preview
+
+
+def test_demo_dashboard_lists_this_sessions_reviews(demo_mode: None) -> None:
+    at = _click(_demo_review(), "Dashboard")
+    table = at.dataframe[0].value
+    assert list(table["Source"]) == ["FIXTURE"]
+    assert list(table["Status"]) == ["COMPLETED"]
+
+
+# --- API-backed states: running, partial, failed ---------------------------------------------
+
+AUDIT_ID = "0193c0de-0000-7000-8000-00000000a0d1"
+
+
+def _audit(status: str, **extra: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "id": AUDIT_ID,
+        "source": "FIXTURE",
+        "fixture_id": "sample-pr-1",
+        "repository": "prism-fixtures/refund-service",
+        "pr_number": 1,
+        "pr_title": "<img src=x onerror=alert(1)> [x](https://evil.example)",
+        "base_sha": "0" * 40,
+        "head_sha": "1" * 40,
+        "status": status,
+        "current_stage": None,
+        "is_partial": status == "PARTIAL",
+        "failure_reason": None,
+        "scanner_mode": "DOCKER",
+        "toolchain": {},
+        "created_at": "2026-12-11T00:00:00Z",
+        "finished_at": None,
+        "events": [],
+        "scanners": [],
+        "counts": {},
+        "partial_reasons": [],
+        "not_checked": [],
+    }
+    body.update(extra)
+    return body
+
+
+def _event(seq: int, stage: str, state: str) -> dict[str, Any]:
+    return {"seq": seq, "at": "2026-12-11T00:00:01Z", "stage": stage, "state": state, "detail": ""}
+
+
+@pytest.fixture
+def api(monkeypatch: pytest.MonkeyPatch) -> FakePrismApi:
+    fake = FakePrismApi()
+    monkeypatch.setattr(ui_session, "transport_override", fake.transport())
+    monkeypatch.setattr(ui_session, "read_session_cookie", lambda: "c" * 43)
+    return fake
+
+
+def _review_page(fake: FakePrismApi, audit: dict[str, Any]) -> AppTest:
+    fake.routes[f"GET /api/audits/{AUDIT_ID}"] = audit
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.query_params["view"] = "review"
+    at.query_params["audit"] = AUDIT_ID
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_running_review_shows_real_stage_states(api: FakePrismApi) -> None:
+    audit = _audit(
+        "RUNNING",
+        events=[
+            _event(1, "INTAKE", "STARTED"),
+            _event(2, "INTAKE", "DONE"),
+            _event(3, "MANIFEST", "STARTED"),
+        ],
+    )
+    html = _html(_review_page(api, audit))
+    assert html.count("Done</span>") == 1
+    assert html.count("Running</span>") == 1
+    assert html.count("Waiting</span>") == 5
+    assert "Review running" in html
+    assert "<img src=x" not in html  # repository text never reaches raw HTML
+
+
+def test_partial_review_states_its_gaps(api: FakePrismApi) -> None:
+    audit = _audit(
+        "PARTIAL",
+        events=[_event(1, "SCANNING", "PARTIAL")],
+        scanners=[
+            {
+                "tool": "bandit",
+                "version": "1.9.4",
+                "status": "TIMED_OUT",
+                "exit_code": None,
+                "duration_ms": 60000,
+                "findings": 0,
+                "error": "tool timed out",
+            }
+        ],
+        partial_reasons=["bandit: TIMED_OUT (tool timed out)"],
+        counts={"VERIFIED": 0, "NEEDS_HUMAN_REVIEW": 0, "UNCERTAIN": 0, "REJECTED": 0},
+    )
+    at = _review_page(api, audit)
+    html = _html(at)
+    assert "Review completed with gaps" in html
+    assert "Done with gaps</span>" in html
+    assert "• bandit: TIMED_OUT (tool timed out)" in [t.value for t in at.text]
+    assert list(at.dataframe[0].value["Status"]) == ["TIMED_OUT"]
+
+
+def test_failed_review_shows_reason_and_no_results(api: FakePrismApi) -> None:
+    at = _review_page(api, _audit("FAILED", failure_reason="the fixture content changed"))
+    html = _html(at)
+    assert "Review failed" in html
+    assert "the fixture content changed" in [t.value for t in at.text]
+    assert "View findings" not in [b.label for b in at.button]
+
+
+def test_findings_page_for_unfinished_review_shows_nothing(api: FakePrismApi) -> None:
+    api.routes[f"GET /api/audits/{AUDIT_ID}"] = _audit("QUEUED")
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.query_params["view"] = "findings"
+    at.query_params["audit"] = AUDIT_ID
+    at.run()
+    assert "No findings yet" in _html(at)
+    assert f"GET /api/audits/{AUDIT_ID}/findings" not in api.paths()
+
+
+def test_bad_audit_link_is_rejected(api: FakePrismApi) -> None:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.query_params["view"] = "review"
+    at.query_params["audit"] = "../../etc"
+    at.run()
+    assert not at.exception
+    assert "No review has run yet" in _html(at)
+    assert not any("etc" in p for p in api.paths())
+
+
+def test_api_audit_json_round_trips() -> None:
+    assert AuditOut.model_validate(json.loads(json.dumps(_audit("COMPLETED")))).id == AUDIT_ID

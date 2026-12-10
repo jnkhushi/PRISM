@@ -213,8 +213,8 @@ def test_pull_detail(fake: FakePrismApi) -> None:
     assert "In scope: Python changes" in html
     assert "Coverage-limited" not in html
     assert "Over the size limit" not in html
-    assert "Auditing is not available yet" in html
-    assert "Nothing has been scanned." in html
+    assert "Reviews of GitHub pull requests are not available yet" in html
+    assert "Nothing here has been scanned." in html
     assert _links(at) == {"Open on GitHub": "https://github.com/acme/payments-api/pull/42"}
     files = at.dataframe[0].value
     assert list(files["File"]) == ["pay/refunds.py", "README.md", "old.py"]

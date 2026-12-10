@@ -14,6 +14,7 @@ import streamlit as st
 
 from prism.api.schemas import MeResponse, PullDetailOut, PullsResponse, RepositoriesResponse
 from prism_ui import components as ui
+from prism_ui import review_views as rv
 from prism_ui import session, theme
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.settings import config_problem, get_ui_settings
@@ -37,14 +38,8 @@ MODE_BADGES: dict[str, tuple[str, ui.Tone]] = {
 }
 
 
-# Pages from the product brief whose backend does not exist yet. Each says so plainly.
-LATER_VIEWS: dict[str, str] = {
-    "dashboard": "Dashboard",
-    "review": "Review progress",
-    "findings": "Findings",
-    "evaluation": "Evaluation",
-    "export": "Export",
-}
+# Review pages (prism_ui.review_views). Evaluation stays empty until Phase 7: no metrics exist.
+REVIEW_VIEWS = frozenset({"sample", "dashboard", "review", "findings", "export"})
 
 
 def page_host() -> str | None:
@@ -78,17 +73,22 @@ def run() -> None:
             return
         header(client, me)
         nav()
-        route(client)
+        route(client, me)
 
 
 # --- Routing -----------------------------------------------------------------------------------
 
 
-def route(client: PrismApi) -> None:
+def route(client: PrismApi, me: MeResponse) -> None:
     view = st.query_params.get("view")
     if view is not None:
-        if view in LATER_VIEWS:
-            later_view(view)
+        if view == "evaluation":
+            evaluation_view()
+        elif view in REVIEW_VIEWS:
+            try:
+                review_page(client, me, view)
+            except ApiError as exc:
+                show_api_error(exc)
         else:
             bad_link()
         return
@@ -153,7 +153,10 @@ def landing() -> None:
         if st.button("Start review: explore the demo", type="primary"):
             session.enter_demo()
             st.rerun()
-        st.caption("Demo mode: fictional data, no GitHub connection, nothing is scanned.")
+        st.caption(
+            "Demo mode: fictional repositories, no GitHub connection. The labelled sample pull "
+            "request is reviewed by the real engine."
+        )
     else:
         login_url = f"{get_ui_settings().public_api_url.rstrip('/')}/api/auth/github/login"
         st.link_button("Start review: sign in with GitHub", login_url, type="primary")
@@ -162,8 +165,11 @@ def landing() -> None:
         )
     ui.notice(
         "Current status",
-        "Working now: GitHub sign-in, repository access checks and pull request browsing. "
-        "Not built yet: scanners, agents, verification, reports and evaluation.",
+        "Working now: GitHub sign-in, repository access checks, pull request browsing, and a "
+        "complete deterministic review of a labelled sample pull request (Docker-isolated "
+        "scanners, evidence checks, deduplication, rule-based verdicts, JSON and Markdown "
+        "reports). Not built yet: reviews of GitHub pull requests, LLM agents, the verifier, "
+        "dependency scanning and evaluation.",
         "info",
     )
     ui.section("How a review works")
@@ -199,6 +205,7 @@ def header(client: PrismApi, me: MeResponse) -> None:
 
 NAV: tuple[tuple[str, str | None], ...] = (
     ("Repositories", None),
+    ("Sample PR", "sample"),
     ("Dashboard", "dashboard"),
     ("Review progress", "review"),
     ("Findings", "findings"),
@@ -226,60 +233,27 @@ def nav() -> None:
                 go(view=view)
 
 
-def later_view(view: str) -> None:
-    title = LATER_VIEWS[view]
-    if view == "dashboard":
-        ui.section("Dashboard", "Review activity across your repositories.")
-        c1, c2, c3 = st.columns(3)
-        reason = "no reviews have run; the scanner pipeline is not built yet (Phase 2)"
-        with c1:
-            ui.stat_card("Reviews", None, unavailable_reason=reason)
-        with c2:
-            ui.stat_card("Findings", None, unavailable_reason=reason)
-        with c3:
-            ui.stat_card("Files scanned", None, unavailable_reason=reason)
-        ui.section("Scanners", "Planned tools (TECH_STACK D-07). None runs in this version.")
-        st.dataframe(
-            {
-                "Tool": ["Bandit", "Opengrep", "Gitleaks", "OSV-Scanner"],
-                "Checks": ["Python security", "Pattern rules", "Secrets", "Dependencies"],
-                "Status": ["Not integrated (Phase 2)"] * 4,
-            },
-            hide_index=True,
-            width="stretch",
-        )
+def review_page(client: PrismApi, me: MeResponse, view: str) -> None:
+    if view == "sample":
+        rv.sample_view(client, me)
+    elif view == "dashboard":
+        rv.dashboard_view(client)
     elif view == "review":
-        ui.section("Review progress", "Each stage reports its real status, errors and timeouts.")
-        ui.pipeline_stepper([(stage, "unavailable") for stage in ui.REVIEW_STAGES])
-        ui.notice(
-            "No reviews can run yet",
-            "Starting a review arrives with the scanner pipeline (Phase 2). No stage has run.",
-            "neutral",
-        )
+        rv.review_view(client)
     elif view == "findings":
-        ui.section("Findings", "Filter by severity, verdict and tool; open evidence and history.")
-        ui.notice(
-            "No findings exist",
-            "Findings come from completed reviews (Phases 2–6). This is not a clean result: "
-            "nothing has been scanned.",
-            "neutral",
-        )
-        ui.verdict_legend()
-    elif view == "evaluation":
-        ui.section("Evaluation", "Precision, recall and false-positive rate from real runs only.")
-        ui.notice(
-            "No evaluation runs",
-            "Metrics appear only from real runs with a dataset version and run ID (Phase 7). "
-            "No benchmark numbers are shown until then.",
-            "neutral",
-        )
+        rv.findings_view(client)
     else:
-        ui.section(title, "JSON and Markdown reports of a completed review.")
-        ui.notice(
-            "Nothing to export",
-            "Reports are generated from completed reviews (Phase 3). No review has run.",
-            "neutral",
-        )
+        rv.export_view(client)
+
+
+def evaluation_view() -> None:
+    ui.section("Evaluation", "Precision, recall and false-positive rate from real runs only.")
+    ui.notice(
+        "No evaluation runs",
+        "Metrics appear only from real runs with a dataset version and run ID (Phase 7). "
+        "No benchmark numbers are shown until then.",
+        "neutral",
+    )
 
 
 def repositories_view(client: PrismApi) -> None:
@@ -449,13 +423,17 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
     st.button(
         "Start review",
         disabled=True,
-        help="Reviews need the scanner pipeline (Phase 2), which is not built yet.",
+        help="Reviews of GitHub pull requests need the PRISM GitHub App, which is not "
+        "registered yet. Try the sample pull request instead.",
     )
     ui.notice(
-        "Auditing is not available yet",
-        "Starting an audit arrives in Phase 2 (scanner pipeline). Nothing has been scanned.",
+        "Reviews of GitHub pull requests are not available yet",
+        "They need the PRISM GitHub App (not registered yet). The engine itself works: run it "
+        "on the labelled sample pull request. Nothing here has been scanned.",
         "neutral",
     )
+    if st.button("Open the sample pull request"):
+        go(view="sample")
 
 
 def _scope_coverage(pr: PullDetailOut) -> None:

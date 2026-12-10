@@ -13,6 +13,11 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from prism.api.schemas import (
+    AuditOut,
+    AuditsResponse,
+    FindingsResponse,
+    FixtureOut,
+    FixturesResponse,
     InstallationsResponse,
     MeResponse,
     PullDetailOut,
@@ -34,6 +39,12 @@ class ApiError(Exception):
         self.slug = slug
         self.title = title
         self.detail = detail
+
+
+def _safe_id(value: str) -> str:
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", value):
+        raise ApiError(404, "not-found", "Not found")
+    return value
 
 
 def valid_session_cookie(value: str | None) -> str | None:
@@ -96,6 +107,41 @@ class PrismApi:
     def pull(self, repo_id: uuid.UUID, number: int) -> PullDetailOut:
         return self._get(f"/api/repositories/{repo_id}/pulls/{int(number)}", PullDetailOut)
 
+    def fixtures(self) -> FixturesResponse:
+        return self._get("/api/fixtures", FixturesResponse)
+
+    def fixture(self, fixture_id: str) -> FixtureOut:
+        return self._get(f"/api/fixtures/{_safe_id(fixture_id)}", FixtureOut)
+
+    def create_audit(self, fixture_id: str, csrf_token: str) -> AuditOut:
+        response = self._send(
+            "POST",
+            "/api/audits",
+            json={"fixture_id": fixture_id},
+            headers={"X-CSRF-Token": csrf_token},
+        )
+        if response.status_code not in (200, 202):
+            raise _error(response)
+        return self._parse(response, AuditOut)
+
+    def audits(self) -> AuditsResponse:
+        return self._get("/api/audits", AuditsResponse)
+
+    def audit(self, audit_id: uuid.UUID) -> AuditOut:
+        return self._get(f"/api/audits/{audit_id}", AuditOut)
+
+    def findings(self, audit_id: uuid.UUID) -> FindingsResponse:
+        return self._get(f"/api/audits/{audit_id}/findings", FindingsResponse)
+
+    def report_file(self, audit_id: uuid.UUID, kind: str) -> bytes:
+        """The exported report (``json`` or ``md``) as bytes, for a download button."""
+        if kind not in ("json", "md"):
+            raise ValueError("kind must be json or md")
+        response = self._send("GET", f"/api/audits/{audit_id}/report.{kind}")
+        if response.status_code != 200:
+            raise _error(response)
+        return response.content
+
     def logout(self, csrf_token: str) -> None:
         response = self._send("POST", "/api/auth/logout", headers={"X-CSRF-Token": csrf_token})
         if response.status_code not in (204, 401):
@@ -113,6 +159,9 @@ class PrismApi:
         response = self._send("GET", path, params=clean)
         if response.status_code != 200:
             raise _error(response)
+        return self._parse(response, model)
+
+    def _parse[M: BaseModel](self, response: httpx.Response, model: type[M]) -> M:
         try:
             return model.model_validate(response.json())
         except ValueError, ValidationError:

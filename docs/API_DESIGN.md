@@ -2,6 +2,8 @@
 
 REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/api/openapi.json`. Live progress via Server-Sent Events.
 
+> **Implementation note (2026-12-11).** The review tables and endpoints built so far, and how they differ from this design (JSONB payloads instead of some tables; polling instead of SSE; fixture sources), are listed in [CURRENT_STATUS.md](CURRENT_STATUS.md#deviations-from-the-approved-design).
+
 ## 1. Conventions
 
 - **Auth:** session cookie (`prism_session`, HttpOnly, Secure, SameSite=Lax). State-changing requests also require header `X-CSRF-Token` (value from `GET /api/me`).

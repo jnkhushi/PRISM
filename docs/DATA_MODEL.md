@@ -4,6 +4,8 @@ PostgreSQL 16. All primary keys are UUIDv7 (time-ordered, non-guessable enough f
 
 ---
 
+> **Implementation note (2026-12-11).** The review tables and endpoints built so far, and how they differ from this design (JSONB payloads instead of some tables; polling instead of SSE; fixture sources), are listed in [CURRENT_STATUS.md](CURRENT_STATUS.md#deviations-from-the-approved-design).
+
 ## 1. Entity-relationship overview
 
 ```mermaid

@@ -7,9 +7,9 @@ them escaped (NFR-SEC-5, NFR-SEC-9).
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class MeUser(BaseModel):
@@ -109,3 +109,122 @@ class PullDetailOut(PullSummaryOut):
     commits: int
     files: list[PullFileOut]
     scope: ScopeAssessment
+
+
+# --- Reviews (Phase 2 slice) ---------------------------------------------------------------
+# These mirror the engine's JSON (prism.review.models) without importing it. Repository text
+# inside them (titles, paths, code, diffs) is untrusted and must be rendered escaped.
+
+
+class FixtureFileOut(BaseModel):
+    path: str
+    status: str
+    additions: int
+    deletions: int
+    is_python: bool
+    diff: str
+
+
+class FixtureOut(BaseModel):
+    fixture_id: str
+    repository: str
+    number: int
+    title: str
+    author: str
+    base_ref: str
+    head_ref: str
+    description: str
+    base_sha: str
+    head_sha: str
+    files: list[FixtureFileOut]
+
+
+class FixturesResponse(BaseModel):
+    items: list[FixtureOut]
+
+
+class AuditCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Only fixture reviews exist until the GitHub App is registered (decision D4).
+    fixture_id: str = Field(pattern=r"^[a-z0-9-]{1,64}$")
+
+
+class AuditEventOut(BaseModel):
+    seq: int
+    at: datetime
+    stage: str
+    state: str
+    detail: str
+
+
+class ScannerRunOut(BaseModel):
+    tool: str
+    version: str
+    status: str
+    exit_code: int | None
+    duration_ms: int
+    findings: int
+    error: str | None = None
+
+
+class AuditOut(BaseModel):
+    id: str
+    source: Literal["FIXTURE", "GITHUB"]
+    fixture_id: str | None
+    repository: str
+    pr_number: int
+    pr_title: str
+    base_sha: str
+    head_sha: str
+    status: str  # QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED
+    current_stage: str | None
+    is_partial: bool
+    failure_reason: str | None
+    scanner_mode: str | None
+    toolchain: dict[str, Any]
+    created_at: datetime
+    finished_at: datetime | None
+    events: list[AuditEventOut] = []
+    scanners: list[ScannerRunOut] = []
+    counts: dict[str, int] = {}
+    partial_reasons: list[str] = []
+    not_checked: list[str] = []
+
+
+class AuditsResponse(BaseModel):
+    items: list[AuditOut]
+
+
+class EvidenceOut(BaseModel):
+    valid: bool
+    error: str | None = None
+    start_line: int
+    end_line: int
+    lines: list[tuple[int, str]] = []
+
+
+class FindingOut(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    public_id: str
+    category: str
+    cwe: str | None
+    title: str
+    severity: str
+    confidence: str
+    path: str
+    start_line: int
+    end_line: int
+    introduced: bool
+    sources: list[str]
+    messages: list[str]
+    evidence: EvidenceOut
+    status: str  # engine name: VERIFIED, NEEDS_HUMAN_REVIEW, UNCERTAIN, REJECTED
+    status_reason: str
+    status_explanation: str = ""
+    rule_trace: list[str]
+
+
+class FindingsResponse(BaseModel):
+    items: list[FindingOut]

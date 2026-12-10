@@ -4,9 +4,9 @@
 
 > **Models propose. Deterministic code verifies and decides.**
 
-- **Live demo:** <https://prism-jnkhushi.streamlit.app/> (labelled demo with fictional data; not connected to GitHub)
+- **Live demo:** <https://prism-jnkhushi.streamlit.app/>. Run a real review of a labelled sample pull request; see the [walkthrough](#demo-walkthrough).
 - **Repository:** <https://github.com/jnkhushi/PRISM>
-- **Status:** Phases 0 and 1 are complete; Phase 2 is next. **PRISM cannot review a pull request yet.** See [Current status](#current-status).
+- **Status:** Phases 0 and 1 are complete. A deterministic slice of Phases 2, 3 and 6 now works end to end on a controlled **fixture** pull request: Docker-isolated scanners, evidence checks, deduplication, rule-based verdicts and JSON/Markdown reports. **Reviews of real GitHub pull requests are not available yet**, and there are no LLM agents. See [Current status](#current-status).
 
 ![PRISM landing page in demo mode](docs/screenshots/01-landing.jpg)
 
@@ -25,29 +25,35 @@ PRISM treats every model output as a *proposal*, never a verdict:
 
 ## How it works
 
-The planned review pipeline runs in a fixed order with plain Python orchestration:
+A review runs in a fixed order with plain Python orchestration (`src/prism/review/pipeline.py`). Each stage records events that the UI shows as progress.
 
-1. **Intake:** an authorised user picks a repository and pull request. PRISM pins the head commit.
-2. **Manifest:** changed files, diff and Python AST context. Size limits (50 files / 3,000 lines) and exclusions are recorded. *The size assessment exists today.*
-3. **Scanners:** deterministic tools (Bandit, Opengrep, Gitleaks, OSV-Scanner) run in network-disabled Docker containers on a read-only copy.
-4. **Agents:** specialised, read-only agents with structured outputs propose findings. Private code is sent to an external model only after explicit opt-in.
-5. **Evidence check and independent verification:** every finding must match real lines at the audited commit, and a separate verifier challenges it.
-6. **Verdict:** deterministic rules set **CONFIRMED**, **NEEDS_REVIEW**, **INCONCLUSIVE** or **REJECTED**. A model never sets a final status, and a model cannot discard a high-severity scanner finding.
-7. **Report:** JSON and Markdown with locations, severity, confidence, remediation and verification history. PRISM never merges or approves pull requests. Publishing a review to GitHub is a later, opt-in step (Phase 9) that needs the user's confirmation.
+1. **Intake** *(working, fixtures only)*: the pull request is pinned to an exact head. For fixtures this is a content hash of the tree (shown as the "head"), not a Git SHA.
+2. **Manifest** *(working)*: changed files, unified diffs, added-line numbers, size limits (50 files / 3,000 changed lines) and exclusions (binary, too large, symlinks).
+3. **Scanners** *(working: Bandit, Opengrep, Gitleaks; OSV-Scanner planned)*: one Docker container with the network disabled, a read-only source mount, all capabilities dropped, a non-root user and CPU, memory, process and time limits. PR code is never executed and no dependencies are installed.
+4. **Output validation** *(working)*: every tool's JSON is schema-checked. Truncated, malformed or unsafe output (paths outside the tree, unredacted secrets) marks that scanner as failed and the review as **partial**; it is never silently dropped.
+5. **Evidence check** *(working)*: every result must point at real lines of the audited head, and the tool's quoted line must match the file.
+6. **Deduplication** *(working)*: results from different tools about the same issue on nearby lines are merged; different issue families never are.
+7. **Verdicts** *(working, scanner-only rules)*: fixed rules set **CONFIRMED**, **NEEDS_REVIEW**, **INCONCLUSIVE** or **REJECTED**, with a rule trace. Repository text (comments, `# nosec`, instructions aimed at reviewers) is never an input. A high-severity finding is never discarded.
+8. **Report** *(working)*: JSON and Markdown with locations, evidence, sources, reasons, scanner status, coverage and a list of what was not checked.
+9. **Agents and independent verification** *(planned, Phases 4–6)*: read-only LLM agents would propose findings and a separate verifier would challenge them. They are not built, and external model calls stay off until decision O3 is approved.
+
+PRISM never merges or approves pull requests. Publishing a review to GitHub is a later, opt-in step (Phase 9).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     B[Browser] --> UI["Streamlit UI<br/>src/prism_ui<br/>thin client, no secrets"]
-    UI -- HTTP --> API["FastAPI API<br/>src/prism/api<br/>auth, authorisation, GitHub client"]
-    API --> DB[(PostgreSQL 16)]
+    UI -- HTTP --> API["FastAPI API<br/>src/prism/api<br/>auth, authorisation, reviews"]
+    API --> DB[(PostgreSQL 16<br/>audits, jobs, events,<br/>findings, reports)]
     API -- read-only GitHub App --> GH[GitHub]
-    API -.-> W["Worker + Docker-isolated scanners<br/>(Phase 2, not built)"]
-    W -.-> AG["Read-only agents + independent verifier<br/>(Phases 4–6, not built)"]
+    W["prism-worker<br/>src/prism/worker"] -- "claims jobs<br/>(SKIP LOCKED, leases)" --> DB
+    W --> E["Review engine<br/>src/prism/review"]
+    E -- "docker run --network none --read-only" --> S["prism-scanners image<br/>Bandit, Opengrep, Gitleaks"]
+    E -.-> AG["Read-only agents + independent verifier<br/>(Phases 4–6, not built)"]
 ```
 
-Solid lines exist today. Dotted lines are planned. The design avoids LangGraph, Celery, Redis, microservices and vector databases. Details are in [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md), and the decisions behind them in [docs/TECH_STACK_DECISIONS.md](docs/TECH_STACK_DECISIONS.md).
+Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review`) is framework-independent: it imports nothing outside its own package, so the worker, the CLI and the public demo all run the same code. The design avoids LangGraph, Celery, Redis, microservices and vector databases. Details are in [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md), and the decisions behind them in [docs/TECH_STACK_DECISIONS.md](docs/TECH_STACK_DECISIONS.md).
 
 ## Tech stack
 
@@ -58,7 +64,8 @@ Solid lines exist today. Dotted lines are planned. The design avoids LangGraph, 
 | Data | PostgreSQL 16 (Docker), SQLAlchemy 2, Alembic |
 | UI | Streamlit 1.68 with a custom dark theme ("Precision Noir") |
 | Quality | pytest, ruff, mypy, pre-commit |
-| Planned | Docker-isolated Bandit, Opengrep, Gitleaks and OSV-Scanner; structured LLM agents (opt-in) |
+| Scanners | Docker image `prism-scanners:0.1.0`: Bandit 1.9.4 (hash-pinned), Opengrep 2.1.0 with PRISM's own rules, Gitleaks 8.30.1 (checksummed) |
+| Planned | OSV-Scanner; structured LLM agents (opt-in, after O3) |
 
 ## Current status
 
@@ -69,31 +76,64 @@ Solid lines exist today. Dotted lines are planned. The design avoids LangGraph, 
 | GitHub sign-in (OAuth + PKCE), sessions, CSRF, audit log | Tested against a simulated GitHub. It has not run against real GitHub yet because the GitHub App is not registered. |
 | Repository access sync and authorisation | Every denial is a 404. Tests run against Postgres. |
 | Repositories, open pull requests and PR detail with an audit-scope assessment | API and UI |
-| Streamlit UI and labelled demo mode | The demo is deployed on Streamlit Community Cloud. |
+| Review engine (`src/prism/review`) | Intake, manifest, Docker-isolated scanners, output validation, evidence check, deduplication, deterministic verdicts, JSON/Markdown reports |
+| Scanner image (`scanners-image/`) | Pinned base image, hash-pinned Bandit, checksummed Opengrep and Gitleaks binaries, PRISM-owned Opengrep rules (no Semgrep registry rules) |
+| Job queue and worker (`prism-worker`) | Postgres queue with `SKIP LOCKED`, leases, retry and failure. No Redis or Celery. |
+| Review API (`/api/fixtures`, `/api/audits/...`) | Fixture reviews for any signed-in user, readable only by the requester (others get 404). CSRF on start, idempotent while running. |
+| Review UI | Sample PR, live progress from real events, findings with evidence and rule traces, dashboard, export |
+| Public demo | Runs the real engine in the visitor's session; only the scanner step is replayed from a recorded real run |
+
+**Partial**
+
+| Area | What is missing |
+|---|---|
+| Reviews | Only the labelled fixture pull request can be reviewed. Reviews of GitHub pull requests need the GitHub App, which is not registered. |
+| Verdicts | Scanner-only rules. Without the independent verifier (Phase 6), most findings stay NEEDS_REVIEW or INCONCLUSIVE; only a secret on an added line is CONFIRMED. |
+| "Introduced by this PR" | Based on added lines; the base commit is not scanned separately. |
+| Code rules | Python only (Gitleaks scans every text file). |
 
 **Planned, not built**
 
 | Area | Phase |
 |---|---|
-| Background worker and job queue | 2 |
-| Docker-isolated scanners | 2 |
-| Findings, DiffMap, reports, JSON/Markdown export | 3 |
-| LLM agents (external model calls are **off** by default: `PRISM_LLM_ENABLED=false`) | 4–5 |
-| Independent verification and verdict rules | 6 |
-| Evaluation (precision, recall, false-positive rate) | 7 |
+| OSV-Scanner (dependency vulnerabilities) | 2 |
+| LLM agents (external model calls are **off**: `PRISM_LLM_ENABLED=false`, pending decision O3) | 4–5 |
+| Independent verification agent | 6 |
+| Evaluation (precision, recall, false-positive rate). No metrics are shown or claimed. | 7 |
+| Self-hosted deployment of the API, worker and Postgres | 8 |
 
-The Dashboard, Review progress, Findings, Evaluation and Export pages exist in the UI, but they show plainly that nothing has run. They contain no invented findings or metrics. The full plan is in [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
+The full plan is in [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
+
+## Demo walkthrough
+
+The live demo runs in your browser session. It is clearly labelled, and it is not connected to GitHub.
+
+1. Open <https://prism-jnkhushi.streamlit.app/> and choose **Start review: explore the demo**.
+2. Open **Sample PR**. This is `prism-fixtures/refund-service #1`, a fictional pull request stored in [`fixtures/sample-pr`](fixtures/sample-pr). Its code is intentionally insecure and is never run. The page shows its diff.
+3. Choose **Start review**. The engine runs every stage now, in your session: intake, manifest, evidence check, deduplication, verdicts and report. The scanner step is **replayed** from a recorded run of the real `prism-scanners` image on this exact fixture, because Community Cloud cannot run Docker. The replay refuses to run if the fixture content changes.
+4. **Review progress** shows each stage, each scanner's version and status, the toolchain (including the image digest) and the event log.
+5. **Findings** lists 8 findings from 12 scanner results:
+   - **CONFIRMED** (1): a hard-coded API key on a line the PR added. The key is fake, and it is redacted in the evidence and in reports.
+   - **NEEDS_REVIEW** (4): SQL injection, two shell injections and a weak hash, all HIGH severity. One shell injection carries `# nosec` and a comment asking reviewers to reject it; neither has any effect.
+   - **INCONCLUSIVE** (3): lower-severity results, including a `pickle` issue that already existed in the base.
+   - **REJECTED** (0): every scanner result in this sample passed the evidence check. The rejection path is covered by tests.
+
+   Select a finding to see the exact lines at the audited head, the scanners that reported it, why it got its verdict and the rule trace.
+6. **Export** downloads the JSON and Markdown reports. Each says it is a fixture review, lists what was not checked and states that zero findings would not mean the code is secure.
+
+To run the same review locally with real Docker scanners, see [Run a review locally](#run-a-review-locally).
 
 ## Screenshots
 
-All screenshots were captured from the running application in demo mode. The repositories, pull requests and users are fictional (`example-org`), and the demo banner is part of the app.
+All screenshots were captured from the running application in demo mode. Repositories and users are fictional (`example-org`); the sample pull request is a labelled fixture. The demo banner is part of the app.
 
 | | |
 |---|---|
-| ![Repositories](docs/screenshots/02-repositories.jpg) **Repositories** | ![Open pull requests](docs/screenshots/03-pull-requests.jpg) **Open pull requests** |
-| ![Pull request detail](docs/screenshots/04-pull-request.jpg) **Pull request detail and audit scope** | ![Dashboard](docs/screenshots/05-dashboard.jpg) **Dashboard (no reviews have run)** |
-| ![Review progress](docs/screenshots/06-review-progress.jpg) **Review progress (pipeline not built)** | ![Findings](docs/screenshots/07-findings.jpg) **Findings and verdict legend** |
-| ![Evaluation](docs/screenshots/08-evaluation.jpg) **Evaluation (no runs)** | ![Export](docs/screenshots/09-export.jpg) **Export (nothing to export)** |
+| ![Sample pull request](docs/screenshots/11-sample-pr.jpg) **Sample pull request (fixture)** | ![Review progress](docs/screenshots/06-review-progress.jpg) **Review progress from real pipeline events** |
+| ![Findings](docs/screenshots/07-findings.jpg) **Findings after evidence check, dedupe and verdicts** | ![Finding detail](docs/screenshots/12-finding-detail.jpg) **Finding detail: reason, rule trace, redacted evidence** |
+| ![Export](docs/screenshots/09-export.jpg) **JSON and Markdown export** | ![Open pull requests](docs/screenshots/03-pull-requests.jpg) **Open pull requests (fictional)** |
+| ![Dashboard](docs/screenshots/05-dashboard.jpg) **Dashboard** | ![Evaluation](docs/screenshots/08-evaluation.jpg) **Evaluation (no runs, no metrics)** |
+| ![Repositories](docs/screenshots/02-repositories.jpg) **Repositories** | ![Pull request detail](docs/screenshots/04-pull-request.jpg) **Pull request detail and audit scope** |
 
 <img src="docs/screenshots/10-mobile.jpg" alt="PRISM on a phone-sized screen" width="240">
 
@@ -117,7 +157,10 @@ These are enforced today:
 - **Safe deployment defaults.**
   - The production UI refuses `http://` or localhost API URLs.
   - A deployment with no API configured shows a configuration notice instead of a broken sign-in link.
-- **No private code to external models** without explicit opt-in. LLM calls are disabled by default.
+- **Scanner isolation.** Scanners run in one container per review with `--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a non-root user, 1 GB memory, 1 CPU, 128 processes, a 256 MB tmpfs and a timeout. The source is a fresh copy mounted read-only and deleted afterwards. PR code is never executed and its dependencies are never installed.
+- **Scanner output is untrusted.** It is schema-validated and size-capped. Paths must stay inside the scanned tree, and Gitleaks output with an unredacted secret is refused. A failed, timed-out or invalid scanner makes the review **partial**, and the report says so.
+- **Repository text cannot steer verdicts.** Verdict rules read only structured fields (severity, category, tools, evidence result, added line). Comments, `# nosec` and prompt-injection text have no effect, and tests prove it.
+- **No private code to external models.** LLM calls are disabled (`PRISM_LLM_ENABLED=false`), and nothing in the review path calls a model.
 
 Threat model: [docs/SECURITY_THREAT_MODEL.md](docs/SECURITY_THREAT_MODEL.md).
 
@@ -145,6 +188,30 @@ Sign-in works once a GitHub App is registered and its settings are in `.env`. To
 ```powershell
 $env:PRISM_UI_DEMO_MODE = "true"; uv run prism-ui
 ```
+
+### Run a review locally
+
+Build the scanner image once. It downloads pinned, checksummed tools at build time only; scans run with the network disabled.
+
+```powershell
+docker build -t prism-scanners:0.1.0 scanners-image
+```
+
+Run the fixture review from the command line, with real Docker scanners:
+
+```powershell
+uv run prism-review-fixture --out reports
+```
+
+This prints a summary and writes `reports/report.json` and `reports/report.md`. Use `--scanner recorded` to replay the committed recording instead, and `--record` to re-record it after changing the fixture or the image.
+
+The full service path is API, then queue, then worker. Run the worker next to the API:
+
+```powershell
+uv run prism-worker               # add --once to process waiting jobs and exit
+```
+
+Starting a review through the API needs a signed-in user, so it needs the GitHub App. Until it is registered, the API and worker path is exercised by the integration tests (`tests/test_audits_api.py`) against Postgres.
 
 Tests that need Postgres use a separate `prism_test` database. Create it once:
 
@@ -186,8 +253,10 @@ All variables are listed with comments in [.env.example](.env.example). Never co
 | `PRISM_GITHUB_OAUTH_REDIRECT_URL`, `PRISM_UI_BASE_URL` | API | OAuth callback, and where users land after sign-in |
 | `PRISM_SESSION_SECRET`, `PRISM_TOKEN_ENCRYPTION_KEY`, `PRISM_SESSION_COOKIE_SECURE` | API | Session HMAC key, token encryption key, and the Secure cookie flag (true outside local http) |
 | `PRISM_LLM_ENABLED` | API | External model calls. Default `false`. |
+| `PRISM_SCANNER_MODE`, `PRISM_SCANNER_IMAGE`, `PRISM_SCANNER_TIMEOUT_SECONDS`, `PRISM_WORKSPACE_DIR` | Worker | `docker` (default) or `recorded`, the image tag, the container timeout, and where read-only workspaces are created |
+| `PRISM_WORKER_POLL_SECONDS`, `PRISM_JOB_LEASE_SECONDS` | Worker | Queue polling interval and job lease length |
 | `PRISM_UI_ENVIRONMENT` | UI | `production` enables the URL checks |
-| `PRISM_UI_DEMO_MODE` | UI | Labelled demo with fictional data and no API |
+| `PRISM_UI_DEMO_MODE` | UI | Labelled demo: fictional repositories, plus the fixture review run in-process |
 | `PRISM_UI_API_URL`, `PRISM_UI_PUBLIC_API_URL` | UI | API address for the server, and for the browser's sign-in link |
 
 ### Checks
@@ -203,7 +272,7 @@ uv run pre-commit run --all-files
 
 ### Deployment
 
-Streamlit Community Cloud hosts **only the labelled demo**. It cannot run the worker, the Docker scanners or Postgres. The demo needs these two secrets in the app's settings:
+Streamlit Community Cloud hosts **only the labelled demo**. It cannot run the worker, the Docker scanners or Postgres, so it does not pretend to: the demo runs the engine in-process and replays only the scanner step from the committed recording. The demo needs these two settings in the app's secrets:
 
 ```toml
 PRISM_UI_DEMO_MODE = "true"
@@ -218,11 +287,11 @@ The real product is planned to run on a self-hosted VM, with the API, worker and
 |---|---|---|
 | 0 | Scaffolding and decision closure | Done |
 | 1 | GitHub App, sign-in, access sync, PR browsing, UI | Done |
-| 2 | Scanner pipeline: job queue, worker, Docker-isolated scanners (Baseline A) | Next |
-| 3 | DiffMap, findings model, JSON/Markdown report | Planned |
+| 2 | Scanner pipeline: job queue, worker, Docker-isolated scanners (Baseline A) | Partial: working for fixtures; OSV-Scanner and GitHub PRs remaining |
+| 3 | DiffMap, findings model, JSON/Markdown report | Partial: manifest, findings and reports working; full DiffMap and AST context remaining |
 | 4 | LLM runtime and a single reviewer (Baseline B) | Planned |
 | 5 | Specialised agents and deduplication (Baseline C) | Planned |
-| 6 | Independent verification (Configuration D) | Planned |
+| 6 | Independent verification (Configuration D) | Partial: deterministic evidence gate and verdict rules working; verifier agent not built |
 | 7 | Evaluation on a versioned dataset | Planned |
 | 8 | Hardening and self-hosted deployment | Planned |
 | 9 | Optional publishing of a reviewed result to GitHub, with preview and confirmation | Planned |
@@ -231,21 +300,26 @@ Details are in [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Known limitations
 
-- **No pull request can be reviewed yet.** The worker, scanners, agents, verification, reports and evaluation are not built.
-- **Sign-in has never run against real GitHub,** because the GitHub App is not registered.
-- **The live site is a demo only,** with fictional data. It holds no secrets and makes no GitHub or API calls.
+- **Only the fixture pull request can be reviewed.** GitHub pull requests need the GitHub App, which is not registered.
+- **Sign-in has never run against real GitHub,** for the same reason.
+- **The live site is a demo.** Its repositories are fictional. Its sample review runs the real engine, but replays the scanner step from a recorded run. It holds no secrets and makes no GitHub or API calls.
+- **No LLM agents and no independent verifier.** Most findings therefore stay NEEDS_REVIEW or INCONCLUSIVE. That is the honest outcome of scanner-only rules, not a tuning choice.
+- **No evaluation metrics.** PRISM makes no accuracy, precision or recall claims.
 - **The demo keeps its "signed-in" state per browser tab.** Opening a deep link in a new tab shows the landing page.
 - **Community Cloud overrides some Streamlit settings.** For example, it turns its own XSRF protection off and usage statistics on. This is acceptable for the demo only.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). The third-party scanners PRISM will run are separate tools under their own licences; see [docs/P0_LICENCE_AND_TERMS.md](docs/P0_LICENCE_AND_TERMS.md).
+MIT. See [LICENSE](LICENSE). The third-party scanners in the scanner image are separate tools under their own licences (Bandit: Apache-2.0; Opengrep: LGPL-2.1; Gitleaks: MIT). They run as separate programs and are not linked into PRISM. PRISM's Opengrep rules are its own (MIT); no Semgrep registry rules are used. See [docs/P0_LICENCE_AND_TERMS.md](docs/P0_LICENCE_AND_TERMS.md).
 
 ## Layout
 
 ```
-src/prism/       engine and API package (api, core, db, github; more modules arrive in later phases)
-src/prism_ui/    Streamlit UI (talks to the API over HTTP only; demo.py holds the demo data)
+src/prism/       API and back end (api, core, db, github, worker)
+src/prism/review/ review engine: framework-independent, imports nothing else from prism
+src/prism_ui/    Streamlit UI (talks to the API over HTTP only; demo.py is the demo's in-process API)
+scanners-image/  Dockerfile, pinned requirements, runner and PRISM-owned Opengrep rules
+fixtures/        the labelled sample pull request and its recorded scanner run
 streamlit_app.py entry point for hosted Streamlit (Community Cloud demo)
 .streamlit/      Streamlit settings and theme
 migrations/      Alembic database migrations

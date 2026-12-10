@@ -2,6 +2,9 @@
 
 - prism_ui talks to PRISM only over HTTP. From the ``prism`` package it may import only the API
   response schemas, never the database, GitHub, crypto or config modules (which hold secrets).
+  One narrow exception: ``demo.py`` (the public demo's in-process API) may import
+  ``prism.review.demo_backend``, and the whole ``prism.review`` engine must itself import
+  nothing outside ``prism.review`` (decision D1).
 - Raw HTML goes out only through ``components.py`` and ``theme.py``, which build it from
   PRISM-owned values. No ``unsafe_allow_html``, no ``st.markdown``/``st.write`` (they render
   Markdown, so GitHub text could become links or images), no custom JS components.
@@ -15,6 +18,8 @@ import pytest
 UI_ROOT = Path(__file__).resolve().parents[1] / "src" / "prism_ui"
 UI_FILES = sorted(UI_ROOT.rglob("*.py"))
 ALLOWED_PRISM_IMPORTS = {"prism.api.schemas"}
+PER_FILE_EXCEPTIONS = {"demo.py": {"prism.review.demo_backend"}}
+ENGINE_ROOT = UI_ROOT.parent / "prism" / "review"
 HTML_FILES = {"components.py", "theme.py"}
 BANNED_ST_CALLS = {"markdown", "write", "write_stream", "latex", "help", "experimental_html"}
 
@@ -50,7 +55,20 @@ def test_ui_package_has_source_files() -> None:
 def test_only_api_schemas_are_imported_from_prism(path: Path) -> None:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     prism_imports = {m for m in _imports(tree) if m == "prism" or m.startswith("prism.")}
-    assert prism_imports <= ALLOWED_PRISM_IMPORTS
+    assert prism_imports <= ALLOWED_PRISM_IMPORTS | PER_FILE_EXCEPTIONS.get(path.name, set())
+
+
+@pytest.mark.parametrize("path", sorted(ENGINE_ROOT.glob("*.py")), ids=lambda p: p.name)
+def test_review_engine_imports_nothing_outside_itself(path: Path) -> None:
+    """The demo exception is safe only because the engine never reaches config, DB or GitHub."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    prism_imports = {m for m in _imports(tree) if m == "prism" or m.startswith("prism.")}
+    outside = {
+        m for m in prism_imports if m != "prism.review" and not m.startswith("prism.review.")
+    }
+    if path.name == "cli.py":  # the CLI is never imported by the UI
+        outside = set()
+    assert outside == set()
 
 
 @pytest.mark.parametrize("path", UI_FILES, ids=_ids)

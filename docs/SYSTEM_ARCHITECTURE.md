@@ -4,6 +4,8 @@
 
 ---
 
+> **Implementation note (2026-12-11).** The deterministic part of the pipeline is built and runs on a fixture pull request: `src/prism/review` (engine), `src/prism/worker` (queue and worker), `src/prism/api/audits.py` (API) and `scanners-image/` (isolated scanners). Agents, the verifier and GitHub tarball fetch are not built. What is built, and where it deviates from this design, is in [CURRENT_STATUS.md](CURRENT_STATUS.md).
+
 ## 1. Architecture at a glance
 
 PRISM is a **modular monolith**: one Python package run as an API process and a worker process, one PostgreSQL database, a Streamlit UI that is a thin client of the API (D-14, changed 2026-12-07 from a React SPA), and a short-lived, network-less Docker container for scanners. LLM calls go to an external provider over HTTPS.

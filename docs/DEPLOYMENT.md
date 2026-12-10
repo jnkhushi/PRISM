@@ -1,13 +1,15 @@
 # Deployment
 
-Status (2026-12-07): **nothing is deployed.** This page lists what is ready and what needs
-your action. Decisions: TECH_STACK D-14 (Streamlit, Option B) and D-18 (self-hosted VM).
+Status (2026-12-11): the **labelled demo is live** on Community Cloud at
+https://prism-jnkhushi.streamlit.app/. The API, worker, scanners and Postgres are not
+deployed anywhere yet. Decisions: TECH_STACK D-14 (Streamlit, Option B), D-18 (self-hosted
+VM) and D1 (demo replay, 2026-12-11).
 
 ## Targets
 
 | Component | Where | Why |
 |---|---|---|
-| Labelled demo UI | Streamlit Community Cloud | Approved in D-14 Option B. Fictional data, no API, no secrets. |
+| Labelled demo UI | Streamlit Community Cloud | Approved in D-14 Option B. Fictional repositories, the fixture review run in-process (D1), no API, no secrets. |
 | Real UI + API + worker + Postgres | One self-hosted VM (D-18) behind a reverse proxy on one HTTPS origin | Community Cloud cannot run Docker (scanner sandbox), a worker process or Postgres. Not done: no VM or account is available yet. |
 
 Do not run the worker or Postgres on Community Cloud.
@@ -48,9 +50,19 @@ If the app was deployed without these secrets, add them later under the app's
 "PRISM is not configured for this deployment" instead of a sign-in link: a UI served from a
 non-local address refuses an API URL that points at localhost.
 
-What the demo shows: the landing page, fictional repositories, pull requests and PR detail
-(scope, coverage, size limits), and the honest "not built yet" pages. It shows no findings,
-scans or metrics, because none exist.
+What the demo shows: the landing page; fictional repositories, pull requests and PR detail
+(scope, coverage, size limits); and a real review of the labelled sample pull request
+(`fixtures/sample-pr`). That review runs the engine in the visitor's session
+(`prism/review/demo_backend.py`). Every stage runs live except the scanner step, which is
+replayed from `fixtures/sample-pr/recorded/scanners.json`: a run of the real
+`prism-scanners` image, with the network disabled, on the same fixture. The replay refuses
+to run if the fixture's content hash differs, and the UI and reports label the scanner mode
+`RECORDED`. Reviews live only in the visitor's session (at most 20) and are never shared.
+There are no evaluation metrics, because none exist.
+
+To refresh the recording after changing the fixture or the scanner image, build the image
+and run `uv run prism-review-fixture --record` locally, then commit the new recording.
+Community Cloud needs nothing else: no Docker, worker or database is used there.
 
 Community Cloud overrides some settings regardless of `config.toml` (its docs list
 `enableXsrfProtection = false`, `gatherUsageStats = true`, `showErrorDetails = false`). That

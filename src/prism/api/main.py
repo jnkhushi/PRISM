@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from prism import __version__
+from prism.api.audits import router as audits_router
 from prism.api.auth import router as auth_router
 from prism.api.problems import install_problem_handler
 from prism.api.repos import router as repos_router
@@ -45,6 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_problem_handler(app)
     app.include_router(auth_router)
     app.include_router(repos_router)
+    app.include_router(audits_router)
 
     @app.get("/api/health", tags=["ops"])
     def health() -> dict[str, str]:

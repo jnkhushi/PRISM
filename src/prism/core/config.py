@@ -5,6 +5,7 @@ All configuration comes from environment variables prefixed with ``PRISM_`` (or 
 or in logs by accident.
 """
 
+import tempfile
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -74,6 +75,17 @@ class Settings(BaseSettings):
     token_encryption_key: SecretStr | None = None
     # Secure cookies are only sent over HTTPS. Turn off for plain-http local development only.
     session_cookie_secure: bool = True
+
+    # Review worker (Phase 2 slice). "docker" runs the pinned prism-scanners image with the
+    # network disabled (TECH_STACK D-07); "recorded" replays the fixture's recorded scanner run
+    # (decision D1, for machines without Docker). Workspaces hold a read-only copy of the head
+    # tree for one scan and are deleted afterwards.
+    scanner_mode: Literal["docker", "recorded"] = "docker"
+    scanner_image: str = "prism-scanners:0.1.0"
+    scanner_timeout_seconds: int = Field(default=300, gt=0, le=1800)
+    workspace_dir: Path = Path(tempfile.gettempdir()) / "prism-workspaces"
+    worker_poll_seconds: float = Field(default=2.0, gt=0)
+    job_lease_seconds: int = Field(default=600, gt=0)
 
     # Master switch for calls to the LLM provider (REQUIREMENTS NFR-SEC-8). Off by default.
     # Phase 4's LLM client must refuse to call the API unless this is true.

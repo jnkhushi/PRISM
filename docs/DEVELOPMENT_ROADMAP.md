@@ -97,12 +97,30 @@ gantt
 - Adapters: Bandit, Opengrep (licence-checked or PRISM-owned rules only), Gitleaks, OSV (offline DB); base-vs-head "introduced" classification.
 - **Exit:** start audit in UI → watch progress → see normalised scanner findings. This is Baseline A.
 
+#### P2 status (updated 2026-12-11): partial, working for fixtures
+
+Built as the deterministic review slice (decisions D1–D4). Details: `docs/CURRENT_STATUS.md`.
+
+| Item | Status | Notes |
+|---|---|---|
+| Job queue, leases, worker (`prism-worker`), audit state | ✅ Done (Postgres-backed tests) | `FOR UPDATE SKIP LOCKED`; lease renewed per stage; 2 attempts, then FAILED. Migration `ad195da9e759`. |
+| Progress events | ✅ Done, polled | `audit_events` table; the UI polls every 2 s. No SSE: Streamlit cannot consume it without a custom component. |
+| `prism-scanners` image + isolated runner | ✅ Done | Pinned base digest, hash-pinned Bandit, checksummed Opengrep and Gitleaks; all isolation flags; a test runs the real image |
+| Adapters: Bandit, Opengrep (PRISM-owned rules), Gitleaks | ✅ Done | Schema-validated; failures make the review partial |
+| OSV-Scanner | ⏳ Deferred (D2) | |
+| Safe tarball fetch from GitHub | ⛔ Blocked: GitHub App not registered | Fixtures are read from the repository instead |
+| Base-vs-head "introduced" | 🟡 Partial | Uses added lines; the base is not scanned separately |
+
 ### P3 — DiffMap, findings model, report (2–3 weeks)
 - Unified-diff parser + DiffMap (golden tests incl. renames, CRLF, missing patch fallback).
 - Findings schema, evidence anchors, evidence validator, fingerprinting, dedupe (scanner-only for now).
 - Report page + Markdown/JSON export; coverage section.
 - Triage decisions.
 - **Exit:** complete, useful scanners-only product. Could ship as `SCANNERS_ONLY` mode.
+
+#### P3 status (updated 2026-12-11): partial
+
+Working: unified-diff manifest with added lines, findings model, evidence validator, fingerprinting, scanner-only dedupe, JSON/Markdown export with a coverage section, report and findings pages. Not built: full DiffMap (renames, missing-patch fallback against GitHub), AST context, triage decisions.
 
 ### P4 — LLM runtime + single reviewer = Baseline B (2–3 weeks)
 - `LLMClient` with Anthropic SDK: structured outputs, tool loop, budgets, ledger, refusal handling, prompt caching, recorded-response fake for tests.
@@ -122,6 +140,10 @@ gantt
 - Orchestrator-built fresh evidence packs, verifier agent, checklist schema, deterministic verdict rules (heavily unit-tested), conflict rules, category shortcuts.
 - UI: verification evidence, rule trace, status filters.
 - **Exit:** full PRISM pipeline.
+
+#### P6 status (updated 2026-12-11): partial
+
+Working: the deterministic evidence gate, verdict rules (D3) with a rule trace, status filters and rule traces in the UI. Not built: evidence packs, the verifier agent and conflict rules (agents wait on O3).
 
 ### P7 — Evaluation (3–4 weeks; dataset work is the long pole)
 - Dataset collection scripts (advisories → fix commits → reverse-fix PRs in eval repos), labelling tool (simple), splits, injection fixtures.

@@ -1,0 +1,10 @@
+{
+  "fixture_id": "sample-pr-1",
+  "repository": "prism-fixtures/refund-service",
+  "number": 1,
+  "title": "Add refund export, archiving and API settings",
+  "author": "fixture-author",
+  "base_ref": "main",
+  "head_ref": "feature/refund-export",
+  "description": "Controlled fixture for PRISM's end-to-end review demonstration. Not a GitHub repository. The code is intentionally insecure and is never executed."
+}

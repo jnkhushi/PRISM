@@ -1,6 +1,5 @@
 """Landing page, later-phase pages, verdict mapping, demo mode and deployment settings."""
 
-import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -99,7 +98,8 @@ def test_pipeline_states_all_have_text_labels() -> None:
         "Manifest",
         "Scanners",
         "Evidence check",
-        "Verdict",
+        "Deduplication",
+        "Verdicts",
         "Report",
     )
 
@@ -201,41 +201,70 @@ def test_landing_explains_product_workflow_and_limits(
     assert "Zero findings is not a statement that the code is secure." in html
     for label in ("CONFIRMED", "NEEDS_REVIEW", "INCONCLUSIVE", "REJECTED"):
         assert label in html
-    assert "Not built yet: scanners, agents, verification, reports and evaluation." in html
+    assert "complete deterministic review of a labelled sample pull request" in html
+    assert (
+        "Not built yet: reviews of GitHub pull requests, LLM agents, the verifier, "
+        "dependency scanning and evaluation."
+    ) in html
     assert "DEMO DATA" not in html
 
 
-# --- Pages whose backend is not built yet ----------------------------------------------------
+# --- Review pages before any review has run ---------------------------------------------------
+
+
+@pytest.fixture
+def no_audits(fake: FakePrismApi) -> FakePrismApi:
+    fake.routes["GET /api/audits"] = {"items": []}
+    return fake
 
 
 def test_nav_is_shown_when_signed_in(fake: FakePrismApi) -> None:
     labels = [b.label for b in _run().button]
-    for label in ("Repositories", "Dashboard", "Review progress", "Findings", "Evaluation"):
+    for label in (
+        "Repositories",
+        "Sample PR",
+        "Dashboard",
+        "Review progress",
+        "Findings",
+        "Evaluation",
+    ):
         assert label in labels
 
 
-@pytest.mark.parametrize("view", ["dashboard", "review", "findings", "evaluation", "export"])
-def test_later_pages_are_honest_and_call_no_api(fake: FakePrismApi, view: str) -> None:
-    html = _html(_run(view=view))
+@pytest.mark.parametrize("view", ["dashboard", "review", "findings", "export"])
+def test_review_pages_without_reviews_are_honest(no_audits: FakePrismApi, view: str) -> None:
+    at = _run(view=view)
+    html = _html(at)
     lowered = html.lower()
     for word in ("secure", "passed", "clean result", "100%", "precision:"):
-        assert word not in lowered.replace("this is not a clean result", "")
-    assert re.search(r"Phases? \d", html)
+        assert word not in lowered.replace("not a statement that the code is secure", "")
+    assert "No review has run yet" in html
+    assert "Open the sample pull request" in [b.label for b in at.button]
+    # Only the user and the review list were asked for: nothing was started or invented.
+    assert set(no_audits.paths()) == {"GET /api/me", "GET /api/audits"}
+
+
+def test_evaluation_shows_no_metrics_and_calls_no_api(fake: FakePrismApi) -> None:
+    html = _html(_run(view="evaluation"))
+    assert "No evaluation runs" in html
+    assert "Phase 7" in html
+    assert "precision:" not in html.lower()
     assert fake.paths() == ["GET /api/me"]
 
 
-def test_dashboard_shows_unavailable_not_zero(fake: FakePrismApi) -> None:
+def test_dashboard_shows_unavailable_not_zero(no_audits: FakePrismApi) -> None:
     at = _run(view="dashboard")
     html = _html(at)
-    assert html.count("Unavailable: no reviews have run") == 3
+    assert html.count("Unavailable: no review has run yet") == 3
     assert 'class="prism-stat-value">0<' not in html
-    assert list(at.dataframe[0].value["Status"]) == ["Not integrated (Phase 2)"] * 4
+    status = list(at.dataframe[-1].value["Status"])
+    assert status[-1] == "Not integrated (planned)"  # OSV-Scanner is not claimed
 
 
-def test_review_progress_shows_every_stage_unavailable(fake: FakePrismApi) -> None:
+def test_review_progress_without_reviews_runs_no_stage(no_audits: FakePrismApi) -> None:
     html = _html(_run(view="review"))
-    assert html.count("Not available</span>") == 6
-    assert "No reviews can run yet" in html
+    assert "prism-pipeline" not in html
+    assert "No review has run yet" in html
 
 
 def test_unknown_view_is_rejected(fake: FakePrismApi) -> None:
@@ -246,7 +275,7 @@ def test_start_review_is_disabled_with_reason(fake: FakePrismApi) -> None:
     at = _run(repo=REPO_ID, pr="42")
     button = next(b for b in at.button if b.label == "Start review")
     assert button.disabled
-    assert "Phase 2" in (button.help or "")
+    assert "GitHub App" in (button.help or "")
 
 
 # --- Demo mode -------------------------------------------------------------------------------

@@ -1,7 +1,8 @@
 # UI notes: Streamlit thin client, "Precision Noir"
 
-Status: Phase 1 pages built (2026-12-07). Decision record: TECH_STACK D-14 and
-[PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md) (Option B).
+Status: Phase 1 pages built (2026-12-07); review pages built (2026-12-11, decisions D1–D4).
+Decision record: TECH_STACK D-14 and [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md)
+(Option B). What is built overall: [CURRENT_STATUS.md](CURRENT_STATUS.md).
 
 ## What exists now
 
@@ -11,41 +12,44 @@ Status: Phase 1 pages built (2026-12-07). Decision record: TECH_STACK D-14 and
 | Repositories (installations, access check time, repository table) | `/` | `views.repositories_view` |
 | Open pull requests | `/?repo=<id>` | `views.pulls_view` |
 | Pull request detail (scope, coverage bar, changed files) | `/?repo=<id>&pr=<n>` | `views.pull_view` |
+| Sample pull request (fixture, diff, Start review) | `/?view=sample` | `review_views.sample_view` |
+| Review progress (stepper from real events, scanners, toolchain, event log, not checked) | `/?view=review&audit=<id>` | `review_views.review_view` |
+| Findings (filter, table, evidence, sources, reason, rule trace) | `/?view=findings&audit=<id>` | `review_views.findings_view` |
+| Export (JSON and Markdown downloads, Markdown shown as source) | `/?view=export&audit=<id>` | `review_views.export_view` |
+| Dashboard (the user's reviews) | `/?view=dashboard` | `review_views.dashboard_view` |
+| Evaluation (no runs, no metrics) | `/?view=evaluation` | `views.evaluation_view` |
 
 Navigation lives in the URL, so pages can be bookmarked and the back button works. Bad
-`repo`/`pr` values show "This link is not valid" and the API is not called.
+`repo`/`pr` values show "This link is not valid" and the API is not called. Without
+`audit=<id>`, review pages show the newest review, or "No review has run yet".
 
-Also in the top navigation: Dashboard, Review progress, Findings, Evaluation, Export
-(`/?view=...`). Their backends don't exist yet, so each page says what it will show and which
-phase brings it. They show no numbers ("Unavailable: reason" instead) and call no API.
-The landing page has the Start review button, the Intake → Manifest → Verify → Verdict flow,
-the verdict legend and "What PRISM does not claim".
+Review pages only display what the API returns; they compute nothing but counts. A running
+review refreshes every 2 seconds (`st.fragment(run_every=2)`) until it reaches a final state.
+Partial reviews say "Review completed with gaps" and list why; failed reviews show the
+reason. Fixture reviews carry a "Fixture review: not a GitHub pull request" badge, and the
+scanner mode (Docker or a replayed recording) is stated on the progress page.
+
+The GitHub pull request page keeps Start review disabled, explaining that GitHub reviews need
+the GitHub App, and links to the sample pull request instead.
 
 Verdicts: `prism_ui/verdicts.py` maps the engine's statuses to display labels (VERIFIED →
 CONFIRMED, NEEDS_HUMAN_REVIEW → NEEDS_REVIEW, UNCERTAIN → INCONCLUSIVE, REJECTED → REJECTED).
 An unknown status is shown as INCONCLUSIVE with its raw value, never guessed.
 
 Demo mode (`PRISM_UI_DEMO_MODE=true`, `prism_ui/demo.py`): fictional `example-org` data in the
-API's exact shapes, served in-process through the same typed client. A DEMO DATA banner sits on
-every page, and the demo contains no findings or metrics. Deployment: [DEPLOYMENT.md](DEPLOYMENT.md).
+API's exact shapes, served in-process through the same typed client, plus the review routes
+from `prism/review/demo_backend.py`, which run the real engine with the scanner step replayed
+(decision D1). A DEMO DATA banner sits on every page. `demo.py` is the only UI file allowed to
+import anything from `prism` beyond the API schemas, and the boundary test checks that the
+engine it imports reaches nothing outside `prism.review`. Deployment: [DEPLOYMENT.md](DEPLOYMENT.md).
 
-What each later-phase page will become:
-
-| Brief item | Arrives with |
-|---|---|
-| Audit progress pipeline (pipeline stepper) | P2 (job queue, audit state machine) |
-| Findings list, dashboard | P2 (scanner findings) |
-| Evidence viewer, verdict badge | P4 (verification) |
-| Evaluation page | P7 |
-| JSON / Markdown export | P5 (reports) |
-| ZIP upload | Deferred (not approved; see the proposal) |
-
-The verdict colour tokens already exist in `styles.css` so later components use the same
-palette.
+Still to come: triage (P3), verification evidence from the verifier agent (P6), evaluation (P7).
+ZIP upload is deferred (not approved; see the proposal).
 
 ## Components (`src/prism_ui/components.py`)
 
-Badge, stat card, coverage bar, section header, notice, top bar, hero. Rules they follow:
+Badge, stat card, coverage bar, section header, notice, top bar, hero, verdict badge,
+verdict legend, pipeline stepper (including a "Done with gaps" state). Rules they follow:
 
 - Every state has an icon and a text label as well as a colour (✓ ok, ! warning, ✕ danger,
   ◆ info, ○ neutral, ◌ not covered).
@@ -53,8 +57,10 @@ Badge, stat card, coverage bar, section header, notice, top bar, hero. Rules the
 - A coverage bar never hides missing data. The part GitHub did not return is labelled
   "Not covered" with its count. Covered segments have at least 3:1 contrast against the
   empty track, so the two never look alike.
-- The pull request page says "Auditing is not available yet … Nothing has been scanned." No
-  wording suggests a PR was checked or is safe.
+- The pull request page says "Reviews of GitHub pull requests are not available yet … Nothing
+  here has been scanned." No wording suggests a PR was checked or is safe.
+- Review pages never say "secure" or "passed". Zero findings is stated as "not a statement
+  that the code is secure".
 
 ## Security rules (NFR-SEC-9, enforced by `tests/test_ui_boundary.py`)
 

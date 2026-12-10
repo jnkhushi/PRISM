@@ -6,8 +6,8 @@ from GitHub (titles, file names, logins) must not be passed here: show it with `
 ``st.dataframe`` instead (NFR-SEC-9).
 
 Phase 1 components: badge, stat card, coverage bar, section header, notice, top bar, hero.
-The verdict badge, evidence viewer and pipeline stepper come with the phases that produce
-verdicts, evidence and audit progress (P2–P6); their colour tokens already exist in styles.css.
+Phase 2 slice: verdict badge and pipeline stepper (driven by real review events). Evidence is
+shown with st.code in review_views.py, because it is repository text.
 """
 
 from dataclasses import dataclass
@@ -206,6 +206,10 @@ def verdict_badge_html(engine_status: str) -> str:
     )
 
 
+def verdict_badge(engine_status: str) -> None:
+    st.html(f"<div>{verdict_badge_html(engine_status)}</div>")
+
+
 def verdict_legend() -> None:
     rows = "".join(
         f'<div class="prism-legend-row">{verdict_badge_html(status)}'
@@ -215,11 +219,14 @@ def verdict_legend() -> None:
     st.html(f'<div class="prism-card prism-legend"><h3>Verdicts</h3>{rows}</div>')
 
 
-StageState = Literal["done", "running", "failed", "timed_out", "skipped", "pending", "unavailable"]
+StageState = Literal[
+    "done", "running", "partial", "failed", "timed_out", "skipped", "pending", "unavailable"
+]
 
 STAGE_ICONS: dict[StageState, str] = {
     "done": "✓",
     "running": "◆",
+    "partial": "◐",
     "failed": "✕",
     "timed_out": "⧗",
     "skipped": "–",
@@ -229,6 +236,7 @@ STAGE_ICONS: dict[StageState, str] = {
 STAGE_LABELS: dict[StageState, str] = {
     "done": "Done",
     "running": "Running",
+    "partial": "Done with gaps",
     "failed": "Failed",
     "timed_out": "Timed out",
     "skipped": "Skipped",
@@ -240,7 +248,8 @@ REVIEW_STAGES: tuple[str, ...] = (
     "Manifest",
     "Scanners",
     "Evidence check",
-    "Verdict",
+    "Deduplication",
+    "Verdicts",
     "Report",
 )
 
@@ -259,6 +268,7 @@ def pipeline_stepper(states: list[tuple[str, StageState]]) -> None:
 def demo_banner() -> None:
     st.html(
         '<div class="prism-demo-banner" role="note"><strong>DEMO DATA</strong>'
-        "<span>Fictional repositories and pull requests. Not connected to GitHub, and nothing "
-        "is scanned.</span></div>"
+        "<span>Fictional repositories and pull requests, not connected to GitHub. The labelled "
+        "sample pull request is reviewed by the real engine; its scanner step is replayed from "
+        "a recorded run.</span></div>"
     )

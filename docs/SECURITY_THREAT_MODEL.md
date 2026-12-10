@@ -61,6 +61,9 @@ Method: assets → actors → trust boundaries (see `SYSTEM_ARCHITECTURE.md §2`
 | TH-25 | Report disclosure of unfixed vulns | I | T3 | Reports only visible to users with repo access; exports require auth; no public links [MVP] | Low |
 | TH-26 | Supply chain of PRISM itself | E | T5 | Lockfile (`uv.lock`, `package-lock.json`), pinned scanner versions + image digest, Dependabot/OSV on PRISM's own repo, scanner image built from pinned sources [MVP] | Medium |
 | TH-27 | Denial of service via giant PR | D | T1/T3 | PR size limits; stage timeouts; global concurrency limits [MVP] | Low |
+| TH-28 | Hostile or malformed scanner output (path escape, huge output, fake fields, leaked secret) steers results | T/I | T1 | Per-tool schemas; 4 MB capture cap and 16 MB envelope cap; at most 500 findings per tool; paths must stay under `/src/`; Gitleaks output with an unredacted secret is refused; any failure marks the scanner and the review partial [MVP, built] | Low |
+| TH-29 | Demo replay passes off stale or edited scanner output as current | T | T5 | Recording bound to the fixture's content hash and refused on mismatch; image digest and recording time shown; scanner mode `RECORDED` in UI and reports [built] | Low: the recording is a committed file, reviewed like code |
+| TH-30 | Fixture data mistaken for a real GitHub review | I (misleading) | – | `source = FIXTURE` in the database, API, reports and UI badges; fixture repository name `prism-fixtures/...`; content-hash "head" labelled as such [built] | Low |
 
 ## 4. Prompt-injection defence in depth (detail)
 
@@ -106,6 +109,18 @@ Append-only `audit_log` rows for: login/logout, failed login, audit created/canc
 ## 7. Data retention & deletion
 
 Defaults in `REQUIREMENTS.md §2.6`. A daily purge job deletes expired LLM payloads and scanner raw output and writes an audit-log entry with counts. A user can delete an audit (cascades findings, evidence, payloads). Uninstalling the GitHub App (installation `deleted` webhook, V1) triggers deletion of that installation's audits after a grace period.
+
+## 7.1 Controls implemented in the review slice (2026-12-11)
+
+Built and tested (see `docs/CURRENT_STATUS.md`):
+
+- **TH-11, TH-13:** scanners run in an isolated container (no network, read-only root and source, all capabilities dropped, no-new-privileges, non-root, memory, CPU, process and time limits). PR code is never imported or run, and no dependencies are installed.
+- **TH-12:** fixture trees refuse symlinks and files outside the tree; binary and oversized files are skipped with a reason. The tarball extractor is not built (GitHub fetch is blocked on the App).
+- **TH-01, TH-02:** verdict rules read only structured fields. `# nosec` (Bandit runs with `--ignore-nosec`) and instructions to reviewers have no effect; HIGH+ findings are never dropped; claims must match the audited lines. Tests cover all of this.
+- **TH-16:** reviews are scoped to the requester; any other user gets 404.
+- **TH-18:** starting a review needs the CSRF token.
+- **TH-26:** scanner image pinned by base digest, wheel hashes and binary checksums.
+- **Reports:** Markdown puts repository text in code spans and fences longer than any backtick run inside it; the UI shows the Markdown preview as source text, never rendered.
 
 ## 8. Security testing plan
 

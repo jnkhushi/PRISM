@@ -35,6 +35,8 @@ Use the **Opengrep engine** (LGPL, active). Take rules only from sources whose l
 
 Follow-up for Phase 2: find Python security rule sources with permissive licences (and check whether Opengrep publishes one). Record each rule source's licence in the scanner image manifest.
 
+**Done (2026-12-11):** the scanner image uses only a PRISM-owned rule pack (`scanners-image/rules/prism-python.yml`, MIT, three rules written for PRISM). No third-party or Semgrep registry rules are included. Origins are recorded in `scanners-image/README.md`.
+
 ---
 
 ## O3: Anthropic API data use and retention (first-party commercial API)

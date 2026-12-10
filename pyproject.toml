@@ -21,6 +21,8 @@ dependencies = [
 [project.scripts]
 prism-api = "prism.api.main:run"
 prism-ui = "prism_ui.cli:main"
+prism-worker = "prism.worker.main:main"
+prism-review-fixture = "prism.review.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]
@@ -42,8 +44,9 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py314"
-# The design docs contain illustrative Python snippets; ruff should not lint or reformat them.
-extend-exclude = ["docs"]
+# The design docs contain illustrative Python snippets, and fixtures/ holds deliberately
+# insecure sample code for the review pipeline; ruff should not lint or reformat either.
+extend-exclude = ["docs", "fixtures"]
 
 [tool.ruff.lint]
 # E/F: errors, I: import order, B: likely bugs, UP: modern syntax, S: security (bandit rules)

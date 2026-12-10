@@ -12,6 +12,7 @@ from prism_ui.api_client import SESSION_COOKIE, PrismApi
 from prism_ui.settings import get_ui_settings
 
 DEMO_ENTERED = "prism_demo_entered"
+DEMO_REVIEWS = "prism_demo_reviews"
 
 # Tests replace these two hooks; nothing else in the app needs to know about them.
 transport_override: httpx.BaseTransport | None = None
@@ -30,7 +31,8 @@ def api() -> PrismApi:
     settings = get_ui_settings()
     if settings.demo_mode:
         cookie = demo.DEMO_SESSION if st.session_state.get(DEMO_ENTERED) else None
-        return PrismApi(demo.DEMO_API_URL, cookie, transport=demo.transport())
+        reviews = st.session_state.setdefault(DEMO_REVIEWS, {})
+        return PrismApi(demo.DEMO_API_URL, cookie, transport=demo.transport(reviews))
     return PrismApi(
         settings.api_url,
         read_session_cookie(),
@@ -45,3 +47,4 @@ def enter_demo() -> None:
 
 def leave_demo() -> None:
     st.session_state.pop(DEMO_ENTERED, None)
+    st.session_state.pop(DEMO_REVIEWS, None)
