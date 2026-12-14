@@ -1,5 +1,12 @@
 # PRISM — API Design
 
+> **Implementation note (2026-12-14).** Added endpoints: `POST /api/audits` accepts
+> `{"repository_id", "pr_number"}`; `GET /api/audits?repository_id=`; `POST /api/audits/{id}/cancel`;
+> `DELETE /api/audits/{id}`; `PUT /api/audits/{id}/findings/{public_id}/feedback`;
+> `GET /api/workspaces`; `GET /api/repositories/{id}/export.json`;
+> `DELETE /api/repositories/{id}/reviews` (repository administrators); `POST /api/me/disconnect`;
+> `DELETE /api/me`; `GET /api/health/worker`. Every change needs the CSRF header.
+
 REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/api/openapi.json`. Live progress via Server-Sent Events.
 
 > **Implementation note (2026-12-11).** The review tables and endpoints built so far, and how they differ from this design (JSONB payloads instead of some tables; polling instead of SSE; fixture sources), are listed in [CURRENT_STATUS.md](CURRENT_STATUS.md#deviations-from-the-approved-design).

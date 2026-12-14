@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from prism.api.github_access import sync_user_access
 from prism.api.sessions import utcnow
-from prism.db.models import Installation, RepoAccess, Repository, User
+from prism.db.models import Installation, RepoAccess, Repository, User, Workspace
 from prism.github.rest import GitHubRestClient
 
 INSTALL_ID = 880011
@@ -48,6 +48,7 @@ def two_users(db_engine: Engine) -> Iterator[tuple[uuid.UUID, uuid.UUID]]:
         db.execute(delete(RepoAccess).where(RepoAccess.user_id.in_(ids)))
         db.execute(delete(Repository).where(Repository.github_repo_id.in_(REPO_IDS)))
         db.execute(delete(Installation).where(Installation.github_installation_id == INSTALL_ID))
+        db.execute(delete(Workspace).where(Workspace.github_account_id == INSTALL_ID + 9000))
         db.execute(delete(User).where(User.id.in_(ids)))
         db.commit()
 

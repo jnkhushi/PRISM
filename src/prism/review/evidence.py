@@ -11,10 +11,17 @@ from prism.review.source import Snapshot
 
 CONTEXT_LINES = 2
 MAX_EVIDENCE_LINES = 40
+MAX_LINE_CHARS = 400  # minified files have lines of any length
 
 
 def _squash(text: str) -> str:
     return "".join(text.split())
+
+
+def _short(text: str) -> str:
+    if len(text) <= MAX_LINE_CHARS:
+        return text
+    return f"{text[:MAX_LINE_CHARS]} … ({len(text) - MAX_LINE_CHARS} more characters)"
 
 
 def check(
@@ -46,5 +53,6 @@ def check(
             return fail(f"QUOTE_MISMATCH:{source.tool}")
     first = max(1, start_line - CONTEXT_LINES)
     last = min(len(lines), end_line + CONTEXT_LINES, first + MAX_EVIDENCE_LINES - 1)
-    shown = tuple((n, redactor.line(path, n, lines[n - 1])) for n in range(first, last + 1))
+    # Redact the whole line first: cutting it could split a secret so it is not recognised.
+    shown = tuple((n, _short(redactor.line(path, n, lines[n - 1]))) for n in range(first, last + 1))
     return EvidenceResult(valid=True, start_line=start_line, end_line=end_line, lines=shown)

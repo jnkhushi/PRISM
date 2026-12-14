@@ -13,6 +13,7 @@ from prism.review import dedupe, evidence, suppression, verdicts
 from prism.review.manifest import added_lines_by_path, build_manifest
 from prism.review.models import (
     Finding,
+    Manifest,
     ReviewResult,
     ScannerFinding,
     ScannerRun,
@@ -23,6 +24,7 @@ from prism.review.models import (
 )
 from prism.review.redaction import Redactor
 from prism.review.scanners import (
+    MAX_FINDINGS_PER_TOOL,
     TOOLS,
     ScannerReplayError,
     ScannerRunner,
@@ -30,17 +32,28 @@ from prism.review.scanners import (
     missing_tool,
 )
 from prism.review.source import ReviewSource
+from prism.review.verification import (
+    CheckedVerification,
+    Verifier,
+    build_pack,
+    check_outcome,
+    priority,
+)
 
-ENGINE_VERSION = "0.3.0"
+ENGINE_VERSION = "0.4.0"
 
 NOT_CHECKED = (
-    "Dependency vulnerabilities: OSV-Scanner is not part of this milestone.",
+    "Dependency vulnerabilities: PRISM has no dependency scanner yet.",
     "LLM investigation agents: disabled until decision O3 is approved.",
-    "Independent verification agent: not built; verdicts use the scanner-only rules.",
     "Base commit not scanned: 'introduced' means the finding touches a line the PR added.",
     "Languages other than Python for code rules (Gitleaks scans text files).",
     "Secrets in places Gitleaks skips by default, such as lock files and node_modules.",
 )
+NOT_CHECKED_GITHUB = (
+    "Files this pull request does not change, so a problem that spans both is not traced.",
+    "Commits inside the pull request: only its final state is scanned, not its history.",
+)
+MAX_LISTED_PATHS = 20
 
 TITLES = {
     "INJECTION_COMMAND": "Shell command built from runtime input",
@@ -85,8 +98,8 @@ class _Events:
 
 
 def _scan(
-    source: ReviewSource, runner: ScannerRunner
-) -> tuple[list[ScannerRun], list[ScannerFinding], Toolchain]:
+    source: ReviewSource, runner: ScannerRunner, added: dict[str, frozenset[int]]
+) -> tuple[list[ScannerRun], list[ScannerFinding], Toolchain, int]:
     try:
         raws, toolchain = runner.run(source.head)
     except ScannerReplayError as exc:
@@ -95,6 +108,7 @@ def _scan(
     by_tool = {r.tool: r for r in raws}
     runs: list[ScannerRun] = []
     findings: list[ScannerFinding] = []
+    test_asserts = 0
     for tool in TOOLS:
         raw = by_tool.get(tool) or missing_tool(tool, "tool missing from scanner output")
         if raw.exit_code is None and not raw.timed_out:
@@ -111,21 +125,136 @@ def _scan(
             )
             continue
         run, items = interpret(raw)
+        items, dropped = _without_test_asserts(items)
+        test_asserts += dropped
+        if len(items) > MAX_FINDINGS_PER_TOOL:
+            run = run.model_copy(
+                update={
+                    "error": f"{len(items)} results; only the {MAX_FINDINGS_PER_TOOL} most "
+                    "important are in this report"
+                }
+            )
+            items = _most_important(items, added)
         runs.append(run)
         findings.extend(items)
-    return runs, findings, toolchain
+    return runs, findings, toolchain, test_asserts
+
+
+def _is_test_file(path: str) -> bool:
+    *folders, name = path.split("/")
+    return (
+        bool({"test", "tests"} & set(folders))
+        or name == "conftest.py"
+        or (name.startswith("test_") and name.endswith(".py"))
+        or name.endswith("_test.py")
+    )
+
+
+def _without_test_asserts(
+    items: list[ScannerFinding],
+) -> tuple[list[ScannerFinding], int]:
+    """Drop Bandit's "assert used" note (B101) in test files, and say how many were dropped.
+
+    ``assert`` is how tests are written. A real pull request to Flask produced about 300 of
+    these and buried everything else. Only this one rule is dropped, so nothing is hidden by
+    placing code in a folder called tests.
+    """
+    kept = [
+        f
+        for f in items
+        if not (f.tool == "bandit" and f.rule_id == "B101" and _is_test_file(f.path))
+    ]
+    return kept, len(items) - len(kept)
+
+
+def _most_important(
+    items: list[ScannerFinding], added: dict[str, frozenset[int]]
+) -> list[ScannerFinding]:
+    """The results to keep when a tool reports too many: the PR's own lines, then severity."""
+    ranked = sorted(
+        items,
+        key=lambda f: (not dedupe.touches(f, added), -f.severity.rank, f.path, f.start_line),
+    )
+    return ranked[:MAX_FINDINGS_PER_TOOL]
+
+
+def _coverage_gaps(manifest: Manifest, runs: list[ScannerRun]) -> list[str]:
+    """Changed files nobody checked properly. Each makes the review PARTIAL."""
+    changed = {f.path for f in manifest.files}
+    gaps = []
+    for run in runs:
+        unread = [p for p in run.unreadable if p in changed]
+        if unread:
+            shown = ", ".join(unread[:MAX_LISTED_PATHS])
+            more = len(unread) - MAX_LISTED_PATHS
+            gaps.append(
+                f"{run.tool} could not read {len(unread)} changed file(s), so it found nothing "
+                f"in them: {shown}" + (f" and {more} more" if more > 0 else "")
+            )
+        if run.status is ScannerStatus.SUCCEEDED and run.error:
+            gaps.append(f"{run.tool}: {run.error}")
+    for reason, text in (
+        ("TOO_LARGE", "are too large to scan"),
+        ("UNSAFE_PATH", "have names PRISM cannot store safely"),
+    ):
+        paths = [f.path for f in manifest.files if f.excluded_reason == reason]
+        if paths:
+            gaps.append(
+                f"{len(paths)} changed file(s) {text}: " + ", ".join(paths[:MAX_LISTED_PATHS])
+            )
+    return gaps
+
+
+def _top(cluster: dedupe.Cluster) -> ScannerFinding:
+    return max(cluster.members, key=lambda m: (m.severity.rank, m.confidence.rank))
+
+
+def _verify(
+    verifier: Verifier | None,
+    clusters: list[dedupe.Cluster],
+    source: ReviewSource,
+    redactor: Redactor,
+) -> dict[int, CheckedVerification]:
+    """Ask the verifier about each finding that needs a judgement, most important first."""
+    if verifier is None:
+        return {}
+    # Secrets are decided by rule, and a verifier has no business seeing one.
+    open_ones = [c for c in clusters if _top(c).category != "SECRET_EXPOSURE"]
+    open_ones.sort(key=lambda c: priority(_top(c).severity, c.introduced))
+    out = {}
+    for cluster in open_ones:
+        top = _top(cluster)
+        pack = build_pack(
+            category=top.category,
+            cwe=top.cwe,
+            title=title_for(top),
+            path=cluster.path,
+            start_line=cluster.start_line,
+            end_line=cluster.end_line,
+            source=source,
+            redactor=redactor,
+        )
+        out[id(cluster)] = check_outcome(verifier.verify(pack), pack)
+    return out
+
+
+NO_VERIFIER = "Independent verification agent: not run; verdicts use the scanner-only rules."
 
 
 def run_review(
-    source: ReviewSource, runner: ScannerRunner, on_event: EventSink | None = None
+    source: ReviewSource,
+    runner: ScannerRunner,
+    on_event: EventSink | None = None,
+    verifier: Verifier | None = None,
 ) -> ReviewResult:
+    """``verifier`` is None in every deployment until decision O3 (see ``prism.llm``)."""
     events = _Events(on_event)
 
     events.emit(Stage.INTAKE, "STARTED")
     events.emit(Stage.INTAKE, "DONE", f"head {source.pr.head_sha[:12]} ({source.pr.source})")
 
     events.emit(Stage.MANIFEST, "STARTED")
-    manifest = build_manifest(source.base, source.head)
+    manifest = build_manifest(source.base, source.head, source.renames)
     added = added_lines_by_path(manifest)
     ignored = suppression.find(source.head, added)
     events.emit(
@@ -136,7 +265,7 @@ def run_review(
     )
 
     events.emit(Stage.SCANNING, "STARTED", f"mode {runner.mode}")
-    runs, raw_findings, toolchain = _scan(source, runner)
+    runs, raw_findings, toolchain, test_asserts = _scan(source, runner, added)
     # From here on, nothing a tool or the repository wrote is kept without passing this.
     redactor = Redactor(raw_findings, source.head)
     raw_findings = [
@@ -145,9 +274,10 @@ def run_review(
     runs = [r.model_copy(update={"error": redactor.text(r.error)}) if r.error else r for r in runs]
     failed = [r for r in runs if r.status is not ScannerStatus.SUCCEEDED]
     partial_reasons = [f"{r.tool}: {r.status.value} ({r.error})" for r in failed]
+    partial_reasons += [redactor.text(gap) for gap in _coverage_gaps(manifest, runs)]
     events.emit(
         Stage.SCANNING,
-        "PARTIAL" if failed else "DONE",
+        "PARTIAL" if partial_reasons else "DONE",
         f"{len(raw_findings)} scanner results; "
         + ", ".join(f"{r.tool} {r.status.value}" for r in runs),
     )
@@ -196,10 +326,11 @@ def run_review(
 
     events.emit(Stage.VERDICTS, "STARTED")
     errors = {id(item): result.error for item, result in checked if not result.valid}
+    verified = _verify(verifier, clusters, source, redactor)
     drafts = []
     for cluster, is_valid in [(c, True) for c in clusters] + [(c, False) for c in failed_clusters]:
         members = cluster.members
-        top = max(members, key=lambda m: (m.severity.rank, m.confidence.rank))
+        top = _top(cluster)
         if is_valid:
             ev = evidence.check(
                 cluster.path,
@@ -220,10 +351,15 @@ def run_review(
                 secret_on_added_line=any(
                     m.tool == "gitleaks" and dedupe.touches(m, added) for m in members
                 ),
+                introduced=cluster.introduced,
+                verification=verified.get(id(cluster)),
             )
         )
         drafts.append((cluster, top, ev, verdict))
-    drafts.sort(key=lambda d: (-d[1].severity.rank, d[0].path, d[0].start_line))
+    # What this pull request adds comes first: that is what its reviewer has to decide about.
+    drafts.sort(
+        key=lambda d: (not d[0].introduced, -d[1].severity.rank, d[0].path, d[0].start_line)
+    )
     findings = tuple(
         Finding(
             public_id=f"PRISM-{source.pr.head_sha[:4].upper()}-{n:03d}",
@@ -263,7 +399,14 @@ def run_review(
         events=(),
         is_partial=bool(partial_reasons),
         partial_reasons=tuple(partial_reasons),
-        not_checked=NOT_CHECKED,
+        not_checked=NOT_CHECKED
+        + ((NO_VERIFIER,) if verifier is None else ())
+        + (NOT_CHECKED_GITHUB if source.pr.source == "GITHUB" else ())
+        + (
+            (f"{test_asserts} plain 'assert' notes in test files were left out (Bandit B101).",)
+            if test_asserts
+            else ()
+        ),
         ignored_suppressions=ignored,
         engine_version=ENGINE_VERSION,
     )

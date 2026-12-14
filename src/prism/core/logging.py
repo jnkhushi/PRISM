@@ -5,9 +5,11 @@ written. This is a safety net, not permission to log secrets: code should still 
 tokens or keys to a logger.
 """
 
+import json
 import logging
 import re
 import sys
+from datetime import UTC, datetime
 
 REDACTED = "[REDACTED]"
 
@@ -56,10 +58,29 @@ class ScrubbingFormatter(logging.Formatter):
         return scrub(super().format(record))
 
 
-def configure_logging(level: str = "INFO") -> None:
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line. Every value is scrubbed, as in the text format."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {
+            "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": scrub(record.getMessage()),
+        }
+        if record.exc_info:
+            entry["exception"] = scrub(self.formatException(record.exc_info))
+        return json.dumps(entry)
+
+
+def configure_logging(level: str = "INFO", style: str = "text") -> None:
     """Send all logging, including uvicorn's, through one scrubbing handler on stderr."""
     handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(ScrubbingFormatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s"))
+    handler.setFormatter(
+        JsonFormatter()
+        if style == "json"
+        else ScrubbingFormatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s")
+    )
 
     root = logging.getLogger()
     root.handlers.clear()

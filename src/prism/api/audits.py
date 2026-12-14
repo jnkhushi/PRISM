@@ -1,42 +1,63 @@
-"""Reviews (API_DESIGN §2.3–2.5), fixture-only in this milestone (decision D4).
+"""Reviews (API_DESIGN §2.3–2.5) of the labelled sample and of GitHub pull requests.
 
 The API never runs scanners or the engine: it records the request and queues a job; the
-``prism-worker`` process does the work. Every audit is readable only by the user who
-requested it; anyone else gets 404, the same as a review that does not exist.
+``prism-worker`` process does the work.
+
+Who may read a review (``Viewer.readable_audit`` is the only way to load one):
+
+- a sample review: the person who started it;
+- a GitHub review: anyone GitHub currently lets read that repository, while the repository
+  still belongs to the same customer. Access is re-checked with GitHub every 10 minutes.
+
+Everyone else gets 404, the same as for a review that does not exist.
 """
 
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Path, Request
+from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import select
+from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from prism.api.deps import AuthDep, CsrfAuthDep, DbDep
+from prism.api.authz import REPO_ACCESS_TTL, AccessDecision, check_repo_access
+from prism.api.deps import AuthDep, CsrfAuthDep, DbDep, SettingsDep
 from prism.api.problems import ProblemError
+from prism.api.repos import ClientFactoryDep, ensure_fresh, github_problem, viewable_repo
 from prism.api.schemas import (
     AuditCreate,
     AuditEventOut,
     AuditOut,
     AuditsResponse,
+    FeedbackIn,
     FindingOut,
     FindingsResponse,
     FixtureOut,
     FixturesResponse,
     ScannerRunOut,
 )
-from prism.api.sessions import record_audit
+from prism.api.sessions import record_audit, utcnow
+from prism.core.config import Settings
 from prism.db.models import (
     AUDIT_TERMINAL,
     Audit,
     AuditEvent,
+    FindingFeedback,
     FindingRow,
+    Installation,
     Job,
+    RepoAccess,
     Report,
+    Repository,
     ScannerRunRow,
+    Workspace,
 )
+from prism.github.fetch import MAX_CHANGED_FILES
+from prism.github.rest import GitHubApiError, GitHubRestClient
 from prism.review.present import finding_payload, fixture_payload, status_counts
 from prism.review.source import SourceError, load_fixture
 
@@ -65,23 +86,72 @@ def get_fixture(fixture_id: str, auth: AuthDep) -> FixtureOut:
     return FixtureOut(**_fixture(fixture_id))
 
 
-def _owned_audit(db: Session, audit_id: uuid.UUID, user_id: uuid.UUID) -> Audit:
-    audit = db.get(Audit, audit_id)
-    if audit is None or audit.requested_by != user_id:
-        raise ProblemError(404, "not-found", "Not found")
-    return audit
+def _same_owner(db: Session, audit: Audit) -> bool:
+    """False once a repository moved to another account: its history does not move with it."""
+    workspace_id = db.scalar(
+        select(Installation.workspace_id)
+        .join(Repository, Repository.installation_id == Installation.id)
+        .where(Repository.id == audit.repository_id)
+    )
+    return workspace_id is not None and workspace_id == audit.workspace_id
 
 
-def _audit_out(db: Session, audit: Audit, *, detail: bool) -> AuditOut:
+@dataclass(frozen=True)
+class Viewer:
+    """The signed-in user, with what is needed to ask GitHub about their access."""
+
+    db: Session
+    user_id: uuid.UUID
+    factory: Callable[[], GitHubRestClient]
+    settings: Settings
+
+    def readable_audit(self, audit_id: uuid.UUID) -> Audit:
+        audit = self.db.get(Audit, audit_id)
+        if audit is None:
+            raise ProblemError(404, "not-found", "Not found")
+        if audit.repository_id is None:
+            if audit.requested_by != self.user_id:
+                raise ProblemError(404, "not-found", "Not found")
+            return audit
+        viewable_repo(self.db, self.user_id, audit.repository_id, self.factory, self.settings)
+        if not _same_owner(self.db, audit):
+            raise ProblemError(404, "not-found", "Not found")
+        return audit
+
+    def may_manage(self, audit: Audit) -> bool:
+        """Cancel or delete: the person who started it, or an admin of the repository."""
+        if audit.requested_by == self.user_id:
+            return True
+        return audit.repository_id is not None and (
+            check_repo_access(self.db, self.user_id, audit.repository_id, minimum="admin")
+            is AccessDecision.ALLOWED
+        )
+
+
+def get_viewer(
+    auth: AuthDep, db: DbDep, factory: ClientFactoryDep, settings: SettingsDep
+) -> Viewer:
+    return Viewer(db=db, user_id=auth.user.id, factory=factory, settings=settings)
+
+
+ViewerDep = Annotated[Viewer, Depends(get_viewer)]
+
+
+def _audit_out(viewer: Viewer, audit: Audit, *, detail: bool) -> AuditOut:
+    db = viewer.db
     out = AuditOut(
         id=str(audit.id),
         source="FIXTURE" if audit.source == "FIXTURE" else "GITHUB",
         fixture_id=audit.fixture_id,
+        repository_id=str(audit.repository_id) if audit.repository_id else None,
         repository=audit.repository,
         pr_number=audit.pr_number,
         pr_title=audit.pr_title,
         base_sha=audit.base_sha,
         head_sha=audit.head_sha,
+        merge_base_sha=audit.merge_base_sha,
+        requested_by_me=audit.requested_by == viewer.user_id,
+        can_delete=viewer.may_manage(audit),
         status=audit.status,
         current_stage=audit.current_stage,
         is_partial=audit.is_partial,
@@ -116,31 +186,28 @@ def _audit_out(db: Session, audit: Audit, *, detail: bool) -> AuditOut:
 
 
 @router.post("/audits", status_code=202, response_model=AuditOut)
-def create_audit(body: AuditCreate, request: Request, auth: CsrfAuthDep, db: DbDep) -> Any:
-    if body.fixture_id not in FIXTURE_IDS:
+def create_audit(
+    body: AuditCreate, request: Request, auth: CsrfAuthDep, viewer: ViewerDep
+) -> AuditOut | JSONResponse:
+    if body.fixture_id is not None:
+        audit = _fixture_audit(body.fixture_id, auth.user.id)
+    else:
+        assert body.repository_id is not None and body.pr_number is not None  # noqa: S101
+        audit = _github_audit(viewer, body.repository_id, body.pr_number)
+    return _enqueue(viewer, audit, request)
+
+
+def _fixture_audit(fixture_id: str, user_id: uuid.UUID) -> Audit:
+    if fixture_id not in FIXTURE_IDS:
         raise ProblemError(404, "not-found", "Not found")
     try:
-        source = load_fixture(body.fixture_id)
+        source = load_fixture(fixture_id)
     except SourceError:
         raise ProblemError(404, "not-found", "Not found") from None
-
-    def active() -> Audit | None:
-        return db.scalars(
-            select(Audit).where(
-                Audit.requested_by == auth.user.id,
-                Audit.fixture_id == body.fixture_id,
-                Audit.head_sha == source.pr.head_sha,
-                Audit.status.not_in(AUDIT_TERMINAL),
-            )
-        ).first()
-
-    existing = active()
-    if existing is not None:  # FR-AUD-6: idempotent while a review is in flight
-        return JSONResponse(_audit_out(db, existing, detail=False).model_dump(mode="json"), 200)
-    audit = Audit(
-        requested_by=auth.user.id,
+    return Audit(
+        requested_by=user_id,
         source="FIXTURE",
-        fixture_id=body.fixture_id,
+        fixture_id=fixture_id,
         repository=source.pr.repository,
         pr_number=source.pr.number,
         pr_title=source.pr.title,
@@ -148,64 +215,265 @@ def create_audit(body: AuditCreate, request: Request, auth: CsrfAuthDep, db: DbD
         head_sha=source.pr.head_sha,
         status="QUEUED",
     )
-    db.add(audit)
+
+
+def _github_audit(viewer: Viewer, repository_id: uuid.UUID, number: int) -> Audit:
+    """Check everything that can refuse a review before any of it is queued."""
+    db, settings = viewer.db, viewer.settings
+    repo = viewable_repo(db, viewer.user_id, repository_id, viewer.factory, settings)
+    workspace = db.scalar(
+        select(Workspace)
+        .join(Installation, Installation.workspace_id == Workspace.id)
+        .where(Installation.id == repo.installation_id)
+    )
+    if workspace is None or workspace.status != "ACTIVE":
+        raise ProblemError(
+            403,
+            "workspace-not-active",
+            "This account is not active yet",
+            detail="The PRISM operator activates each account before its first review.",
+        )
+    if not settings.github_app_ready:
+        raise ProblemError(
+            503, "github-app-not-configured", "This server cannot read pull requests yet"
+        )
     try:
+        # Asked with the user's own token, so this is also a live check of their access.
+        pull = viewer.factory().get_pull(repo.full_name, number)
+    except GitHubApiError as exc:
+        raise github_problem(exc) from None
+    if pull.state != "open":
+        raise ProblemError(409, "pull-not-open", "This pull request is closed")
+    if pull.changed_files > MAX_CHANGED_FILES:
+        raise ProblemError(
+            422,
+            "pull-too-large",
+            "This pull request is too large to review",
+            detail=f"{pull.changed_files} changed files; the limit is {MAX_CHANGED_FILES}.",
+        )
+    return Audit(
+        requested_by=viewer.user_id,
+        workspace_id=workspace.id,
+        repository_id=repo.id,
+        source="GITHUB",
+        repository=repo.full_name,
+        pr_number=pull.number,
+        pr_title=pull.title,
+        base_sha=pull.base_sha,
+        head_sha=pull.head_sha,
+        status="QUEUED",
+    )
+
+
+def _active_twin(db: Session, audit: Audit) -> Audit | None:
+    """A review of the same commit that has not finished (FR-AUD-6)."""
+    if audit.repository_id is None:
+        same = (Audit.requested_by == audit.requested_by, Audit.fixture_id == audit.fixture_id)
+    else:
+        same = (Audit.repository_id == audit.repository_id, Audit.pr_number == audit.pr_number)
+    return db.scalars(
+        select(Audit).where(
+            *same, Audit.head_sha == audit.head_sha, Audit.status.not_in(AUDIT_TERMINAL)
+        )
+    ).first()
+
+
+def _take_daily_slot(db: Session, workspace_id: uuid.UUID) -> None:
+    """Count this review against the customer's daily limit. The row lock stops a race."""
+    workspace = db.get(Workspace, workspace_id, with_for_update=True, populate_existing=True)
+    if workspace is None:
+        raise ProblemError(404, "not-found", "Not found")
+    today = utcnow().date()
+    if workspace.usage_day != today:
+        workspace.usage_day, workspace.usage_count = today, 0
+    if workspace.usage_count >= workspace.daily_review_limit:
+        raise ProblemError(
+            429,
+            "review-limit",
+            "Daily review limit reached",
+            detail=f"{workspace.daily_review_limit} reviews per day (UTC). It resets at midnight.",
+        )
+    workspace.usage_count += 1
+
+
+def _enqueue(viewer: Viewer, audit: Audit, request: Request) -> AuditOut | JSONResponse:
+    db = viewer.db
+
+    def existing_response() -> JSONResponse | None:
+        twin = _active_twin(db, audit)
+        if twin is None:
+            return None
+        return JSONResponse(_audit_out(viewer, twin, detail=False).model_dump(mode="json"), 200)
+
+    if (response := existing_response()) is not None:
+        return response
+    try:
+        if audit.workspace_id is not None:
+            _take_daily_slot(db, audit.workspace_id)
+        db.add(audit)
         db.flush()
+    except ProblemError:
+        db.rollback()
+        raise
     except IntegrityError:  # a concurrent request created it first
         db.rollback()
-        existing = active()
-        if existing is None:
-            raise
-        return JSONResponse(_audit_out(db, existing, detail=False).model_dump(mode="json"), 200)
-    db.add(Job(audit_id=audit.id))
-    record_audit(
-        db,
-        "audit.create",
-        "success",
-        actor_user_id=auth.user.id,
-        client_ip=request.client.host if request.client else None,
-        details={"audit_id": str(audit.id), "fixture_id": body.fixture_id},
-    )
+        if (response := existing_response()) is not None:
+            return response
+        raise
+    db.add(Job(audit_id=audit.id, workspace_id=audit.workspace_id))
+    details = {"audit_id": str(audit.id)}
+    if audit.fixture_id is not None:
+        details["fixture_id"] = audit.fixture_id
+    else:
+        details |= {"repository_id": str(audit.repository_id), "pr": str(audit.pr_number)}
+    _log(viewer, request, "audit.create", details)
     db.commit()
-    return _audit_out(db, audit, detail=False)
+    return _audit_out(viewer, audit, detail=False)
+
+
+def _log(viewer: Viewer, request: Request, action: str, details: dict[str, str]) -> None:
+    record_audit(
+        viewer.db,
+        action,
+        "success",
+        actor_user_id=viewer.user_id,
+        client_ip=request.client.host if request.client else None,
+        details=details,
+    )
 
 
 @router.get("/audits", response_model=AuditsResponse)
-def list_audits(auth: AuthDep, db: DbDep) -> AuditsResponse:
-    audits = db.scalars(
-        select(Audit)
-        .where(Audit.requested_by == auth.user.id)
-        .order_by(Audit.created_at.desc())
-        .limit(50)
-    ).all()
-    return AuditsResponse(items=[_audit_out(db, a, detail=False) for a in audits])
+def list_audits(viewer: ViewerDep, repository_id: uuid.UUID | None = None) -> AuditsResponse:
+    """The user's sample reviews and every review of a repository they can read now."""
+    db, user_id = viewer.db, viewer.user_id
+    if db.scalar(select(exists().where(RepoAccess.user_id == user_id))):
+        ensure_fresh(db, user_id, viewer.factory, viewer.settings, force=False)
+    readable = (
+        select(Repository.id)
+        .join(RepoAccess, RepoAccess.repository_id == Repository.id)
+        .join(Installation, Installation.id == Repository.installation_id)
+        .where(
+            RepoAccess.user_id == user_id,
+            RepoAccess.checked_at >= utcnow() - REPO_ACCESS_TTL,
+            Installation.suspended_at.is_(None),
+            Installation.workspace_id == Audit.workspace_id,
+        )
+        .correlate(Audit)
+    )
+    mine = and_(Audit.source == "FIXTURE", Audit.requested_by == user_id)
+    query = select(Audit).where(or_(mine, Audit.repository_id.in_(readable)))
+    if repository_id is not None:
+        query = query.where(Audit.repository_id == repository_id)
+    audits = db.scalars(query.order_by(Audit.created_at.desc(), Audit.id.desc()).limit(50)).all()
+    return AuditsResponse(items=[_audit_out(viewer, a, detail=False) for a in audits])
 
 
 @router.get("/audits/{audit_id}", response_model=AuditOut)
-def get_audit(audit_id: AuditId, auth: AuthDep, db: DbDep) -> AuditOut:
-    return _audit_out(db, _owned_audit(db, audit_id, auth.user.id), detail=True)
+def get_audit(audit_id: AuditId, viewer: ViewerDep) -> AuditOut:
+    return _audit_out(viewer, viewer.readable_audit(audit_id), detail=True)
+
+
+def _managed_audit(viewer: Viewer, audit_id: uuid.UUID) -> Audit:
+    audit = viewer.readable_audit(audit_id)
+    if not viewer.may_manage(audit):
+        raise ProblemError(
+            403, "not-allowed", "Only the person who started it or a repository admin can do this"
+        )
+    return audit
+
+
+@router.post("/audits/{audit_id}/cancel", response_model=AuditOut)
+def cancel_audit(
+    audit_id: AuditId, request: Request, auth: CsrfAuthDep, viewer: ViewerDep
+) -> AuditOut:
+    """Stop a review. The worker notices at its next stage and writes nothing more."""
+    audit = _managed_audit(viewer, audit_id)
+    db = viewer.db
+    # The worker locks the job before it writes, so take the same lock in the same order.
+    job = db.scalars(select(Job).where(Job.audit_id == audit.id).with_for_update()).first()
+    db.refresh(audit)
+    if audit.status in AUDIT_TERMINAL:
+        raise ProblemError(409, "already-finished", "This review has already finished")
+    audit.status = "CANCELLED"
+    audit.current_stage = None
+    audit.finished_at = utcnow()
+    if job is not None and job.state == "READY":
+        job.state = "DONE"
+    _log(viewer, request, "audit.cancel", {"audit_id": str(audit.id)})
+    db.commit()
+    return _audit_out(viewer, audit, detail=True)
+
+
+@router.delete("/audits/{audit_id}", status_code=204)
+def delete_audit(
+    audit_id: AuditId, request: Request, auth: CsrfAuthDep, viewer: ViewerDep
+) -> Response:
+    """Permanently delete a review with its findings, evidence and reports."""
+    audit = _managed_audit(viewer, audit_id)
+    viewer.db.execute(delete(Audit).where(Audit.id == audit.id))
+    _log(viewer, request, "audit.delete", {"audit_id": str(audit_id)})
+    viewer.db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/audits/{audit_id}/findings", response_model=FindingsResponse)
-def list_findings(audit_id: AuditId, auth: AuthDep, db: DbDep) -> FindingsResponse:
-    audit = _owned_audit(db, audit_id, auth.user.id)
-    rows = db.scalars(
-        select(FindingRow).where(FindingRow.audit_id == audit.id).order_by(FindingRow.public_id)
+def list_findings(audit_id: AuditId, viewer: ViewerDep) -> FindingsResponse:
+    audit = viewer.readable_audit(audit_id)
+    rows = viewer.db.execute(
+        select(FindingRow.payload, FindingFeedback.rating)
+        .outerjoin(
+            FindingFeedback,
+            and_(
+                FindingFeedback.finding_id == FindingRow.id,
+                FindingFeedback.user_id == viewer.user_id,
+            ),
+        )
+        .where(FindingRow.audit_id == audit.id)
+        .order_by(FindingRow.public_id)
     ).all()
-    return FindingsResponse(items=[FindingOut(**finding_payload(r.payload)) for r in rows])
+    return FindingsResponse(
+        items=[FindingOut(**finding_payload(payload), my_feedback=mine) for payload, mine in rows]
+    )
 
 
-def _report(db: Session, audit_id: uuid.UUID, user_id: uuid.UUID) -> Report:
-    audit = _owned_audit(db, audit_id, user_id)
-    report = db.get(Report, audit.id)
+@router.put("/audits/{audit_id}/findings/{public_id}/feedback", status_code=204)
+def rate_finding(
+    audit_id: AuditId,
+    public_id: Annotated[str, Path(max_length=32)],
+    body: FeedbackIn,
+    auth: CsrfAuthDep,
+    viewer: ViewerDep,
+) -> Response:
+    """Record what the user thinks of a finding. The verdict stays as the rules decided it."""
+    audit = viewer.readable_audit(audit_id)
+    finding_id = viewer.db.scalar(
+        select(FindingRow.id).where(
+            FindingRow.audit_id == audit.id, FindingRow.public_id == public_id
+        )
+    )
+    if finding_id is None:
+        raise ProblemError(404, "not-found", "Not found")
+    values = {"rating": body.rating, "updated_at": utcnow()}
+    viewer.db.execute(
+        pg_insert(FindingFeedback)
+        .values(finding_id=finding_id, user_id=viewer.user_id, **values)
+        .on_conflict_do_update(index_elements=["finding_id", "user_id"], set_=values)
+    )
+    viewer.db.commit()
+    return Response(status_code=204)
+
+
+def _report(viewer: Viewer, audit_id: uuid.UUID) -> Report:
+    audit = viewer.readable_audit(audit_id)
+    report = viewer.db.get(Report, audit.id)
     if report is None:
         raise ProblemError(409, "report-not-ready", "The review has not finished yet")
     return report
 
 
 @router.get("/audits/{audit_id}/report.json")
-def report_json(audit_id: AuditId, auth: AuthDep, db: DbDep) -> JSONResponse:
-    report = _report(db, audit_id, auth.user.id)
+def report_json(audit_id: AuditId, viewer: ViewerDep) -> JSONResponse:
+    report = _report(viewer, audit_id)
     return JSONResponse(
         report.report_json,
         headers={"Content-Disposition": f'attachment; filename="prism-{audit_id}.json"'},
@@ -213,8 +481,8 @@ def report_json(audit_id: AuditId, auth: AuthDep, db: DbDep) -> JSONResponse:
 
 
 @router.get("/audits/{audit_id}/report.md")
-def report_markdown(audit_id: AuditId, auth: AuthDep, db: DbDep) -> Response:
-    report = _report(db, audit_id, auth.user.id)
+def report_markdown(audit_id: AuditId, viewer: ViewerDep) -> Response:
+    report = _report(viewer, audit_id)
     return Response(
         report.markdown,
         media_type="text/markdown; charset=utf-8",

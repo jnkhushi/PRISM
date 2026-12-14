@@ -6,10 +6,11 @@ Strings that came from GitHub (titles, names, file paths) are untrusted: clients
 them escaped (NFR-SEC-5, NFR-SEC-9).
 """
 
+import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class MeUser(BaseModel):
@@ -146,8 +147,18 @@ class FixturesResponse(BaseModel):
 class AuditCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Only fixture reviews exist until the GitHub App is registered (decision D4).
-    fixture_id: str = Field(pattern=r"^[a-z0-9-]{1,64}$")
+    # Either the labelled sample, or one pull request in a repository the user can read.
+    fixture_id: str | None = Field(default=None, pattern=r"^[a-z0-9-]{1,64}$")
+    repository_id: uuid.UUID | None = None
+    pr_number: int | None = Field(default=None, ge=1, le=2**31 - 1)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> AuditCreate:
+        github = self.repository_id is not None and self.pr_number is not None
+        partial = (self.repository_id is None) != (self.pr_number is None)
+        if partial or github == (self.fixture_id is not None):
+            raise ValueError("send fixture_id, or repository_id with pr_number")
+        return self
 
 
 class AuditEventOut(BaseModel):
@@ -166,18 +177,23 @@ class ScannerRunOut(BaseModel):
     duration_ms: int
     findings: int
     error: str | None = None
+    unreadable: list[str] = []
 
 
 class AuditOut(BaseModel):
     id: str
     source: Literal["FIXTURE", "GITHUB"]
     fixture_id: str | None
+    repository_id: str | None = None
     repository: str
     pr_number: int
     pr_title: str
     base_sha: str
     head_sha: str
-    status: str  # QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED
+    merge_base_sha: str | None = None
+    status: str  # QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED
+    requested_by_me: bool = True
+    can_delete: bool = False
     current_stage: str | None
     is_partial: bool
     failure_reason: str | None
@@ -195,6 +211,9 @@ class AuditOut(BaseModel):
 
 class AuditsResponse(BaseModel):
     items: list[AuditOut]
+
+
+Rating = Literal["CORRECT", "INCORRECT", "UNSURE"]
 
 
 class EvidenceOut(BaseModel):
@@ -225,7 +244,41 @@ class FindingOut(BaseModel):
     status_reason: str
     status_explanation: str = ""
     rule_trace: list[str]
+    my_feedback: Rating | None = None
 
 
 class FindingsResponse(BaseModel):
     items: list[FindingOut]
+
+
+class FeedbackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rating: Rating
+
+
+# --- Account and workspace -------------------------------------------------------------------
+
+
+class WorkspaceOut(BaseModel):
+    """A customer account as its members see it. Limits are set by the PRISM operator."""
+
+    id: str
+    login: str
+    status: Literal["PENDING", "ACTIVE", "SUSPENDED"]
+    daily_review_limit: int
+    reviews_used_today: int
+    retention_days: int
+
+
+class WorkspacesResponse(BaseModel):
+    items: list[WorkspaceOut]
+
+
+class DeletedOut(BaseModel):
+    deleted_reviews: int
+
+
+class DisconnectOut(BaseModel):
+    # False when GitHub did not confirm it; PRISM's own copy of the token is gone either way.
+    revoked_at_github: bool

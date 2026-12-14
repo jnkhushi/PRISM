@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+deploy/production.env
 *.pem
 *.key
 # Streamlit secrets (Community Cloud secrets are set in its web UI, never committed)

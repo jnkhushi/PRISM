@@ -1,5 +1,6 @@
 """Review pages end to end: the public demo runs the real engine; API states render honestly."""
 
+import html
 import json
 import uuid
 from collections.abc import Iterator
@@ -9,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from streamlit.testing.v1 import AppTest
-from ui_fake import FakePrismApi
+from ui_fake import CSRF, REPO_ID, FakePrismApi, problem
 
 import prism_ui.session as ui_session
 from prism.api.schemas import AuditOut, AuditsResponse, FindingsResponse, FixturesResponse
@@ -17,6 +18,7 @@ from prism.review import demo_backend, present
 from prism.review.pipeline import run_review
 from prism.review.scanners import RecordedScannerRunner
 from prism.review.source import load_fixture
+from prism_ui import review_views
 from prism_ui.settings import get_ui_settings
 
 APP = Path(__file__).resolve().parents[1] / "src" / "prism_ui" / "app.py"
@@ -160,7 +162,7 @@ def test_demo_findings_show_evidence_and_reasons(demo_mode: None) -> None:
     assert ">   12" in text  # the flagged line, numbered, from the audited head
     assert SECRET not in text
 
-    at.selectbox[0].select("CONFIRMED").run()
+    at.selectbox[1].select("CONFIRMED").run()
     assert list(at.dataframe[0].value["Verdict"]) == ["CONFIRMED"]
     assert "refunds/settings.py" in "".join(at.dataframe[0].value["Location"])
     assert "«redacted»" in _visible_text(at)
@@ -194,7 +196,7 @@ def test_demo_finding_can_be_opened_from_its_row(demo_mode: None) -> None:
     text = _visible_text(at)
     assert "Possible hard-coded secret" in text and "«redacted»" in text
     assert SECRET not in text
-    assert "Independent AI verifier" in text and "Not run: not built yet" in text
+    assert "Independent AI verifier" in text and "Not run: no AI model is connected" in text
 
 
 def test_remediation_is_labelled_as_general_guidance(demo_mode: None) -> None:
@@ -205,7 +207,7 @@ def test_remediation_is_labelled_as_general_guidance(demo_mode: None) -> None:
 def test_filters_hide_rows_but_never_change_the_counts(demo_mode: None) -> None:
     at = _click(_demo_review(), "View findings")
     before = next(line for line in _html(at).splitlines() if "CONFIRMED <b>" in line)
-    at.selectbox[0].select("REJECTED").run()
+    at.selectbox[1].select("REJECTED").run()
     assert "Nothing matches these filters" in _html(at)
     assert before in _html(at)
 
@@ -356,3 +358,141 @@ def test_bad_audit_link_is_rejected(api: FakePrismApi) -> None:
 
 def test_api_audit_json_round_trips() -> None:
     assert AuditOut.model_validate(json.loads(json.dumps(_audit("COMPLETED")))).id == AUDIT_ID
+
+
+# --- Reviews of GitHub pull requests -------------------------------------------------------------
+
+
+def _open(**params: str) -> AppTest:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    for key, value in params.items():
+        at.query_params[key] = value
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def _github(status: str, **extra: Any) -> dict[str, Any]:
+    fields = {"source": "GITHUB", "fixture_id": None, "repository_id": REPO_ID, "pr_number": 42}
+    return _audit(status, **{**fields, "head_sha": "a" * 40, "can_delete": True, **extra})
+
+
+def test_start_review_sends_the_pull_request_and_the_csrf_token(api: FakePrismApi) -> None:
+    api.routes["POST /api/audits"] = httpx.Response(202, json=_github("QUEUED"))
+    api.routes[f"GET /api/audits/{AUDIT_ID}"] = _github("QUEUED")
+    at = _click(_open(repo=REPO_ID, pr="42"), "Start review")
+    sent = next(r for r in api.requests if r.method == "POST")
+    assert json.loads(sent.content) == {"repository_id": REPO_ID, "pr_number": 42}
+    assert sent.headers["X-CSRF-Token"] == CSRF
+    assert at.query_params["audit"] == AUDIT_ID
+    assert "Waiting to start" in _html(at)
+
+
+def test_a_refused_review_says_why(api: FakePrismApi) -> None:
+    api.routes["POST /api/audits"] = problem(429, "review-limit", "x", "Today's limit is used.")
+    at = _click(_open(repo=REPO_ID, pr="42"), "Start review")
+    assert "Today's limit is used." in html.unescape(_html(at))
+
+
+@pytest.mark.parametrize(
+    ("audit", "badge"),
+    [
+        (_github("COMPLETED"), "Reviewed<"),
+        (_github("PARTIAL"), "Reviewed with gaps"),
+        (_github("RUNNING"), "Review running"),
+        (_github("FAILED"), "Review failed"),
+        (_github("CANCELLED"), "Not reviewed"),
+        (_github("COMPLETED", head_sha="9" * 40), "New commits since the review"),
+        (_github("COMPLETED", repository_id=str(uuid.uuid4())), "Not reviewed"),
+    ],
+)
+def test_pull_request_list_shows_the_true_review_state(
+    api: FakePrismApi, audit: dict[str, Any], badge: str
+) -> None:
+    api.routes["GET /api/audits"] = {"items": [audit]}
+    assert badge in _html(_open(repo=REPO_ID))
+
+
+def test_progress_keeps_refreshing_after_the_page_has_finished(
+    api: FakePrismApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Streamlit calls the refresh later, when the page's own connection is already closed."""
+    refreshes: list[Any] = []
+
+    def fragment(**_: Any) -> Any:
+        def keep(func: Any) -> Any:
+            refreshes.append(func)
+            return func
+
+        return keep
+
+    monkeypatch.setattr(review_views.st, "fragment", fragment)
+    path = f"GET /api/audits/{AUDIT_ID}"
+    _review_page(api, _github("RUNNING"))
+    before = api.paths().count(path)
+    refreshes[-1]()
+    assert api.paths().count(path) == before + 1
+
+
+def test_cancel_and_delete_are_offered_only_to_people_who_may(api: FakePrismApi) -> None:
+    labels = {b.label for b in _review_page(api, _github("RUNNING", can_delete=False)).button}
+    assert "Cancel review" not in labels
+    api.routes[f"POST /api/audits/{AUDIT_ID}/cancel"] = _github("CANCELLED")
+    _click(_review_page(api, _github("RUNNING")), "Cancel review")
+    assert f"POST /api/audits/{AUDIT_ID}/cancel" in api.paths()
+
+
+def test_deleting_asks_twice(api: FakePrismApi) -> None:
+    api.routes[f"DELETE /api/audits/{AUDIT_ID}"] = httpx.Response(204)
+    at = _review_page(api, _github("COMPLETED"))
+    assert next(b for b in at.button if b.label == "Delete review").disabled
+    at.checkbox[0].check().run()
+    at = _click(at, "Delete review")
+    assert f"DELETE /api/audits/{AUDIT_ID}" in api.paths()
+    assert at.query_params["view"] == "dashboard"
+
+
+# --- Settings ------------------------------------------------------------------------------------
+
+
+def test_settings_show_limits_and_retention(api: FakePrismApi) -> None:
+    page = _html(_open(view="settings"))
+    assert "Waiting for activation" in page
+    assert "3 of 50" in page and "90 days, then deleted" in page
+
+
+def test_only_repository_admins_are_offered_deletion(api: FakePrismApi) -> None:
+    assert "Delete all reviews" not in {b.label for b in _open(view="settings").button}
+    api.routes["GET /api/repositories"]["items"][0]["permission"] = "admin"
+    path = f"DELETE /api/repositories/{REPO_ID}/reviews"
+    api.routes[path] = {"deleted_reviews": 4}
+    at = _open(view="settings")
+    at.checkbox[0].check().run()
+    at = _click(at, "Delete all reviews")
+    assert path in api.paths() and "4 review(s) were permanently deleted" in _html(at)
+
+
+@pytest.mark.parametrize(
+    ("revoked", "text"),
+    [(True, "GitHub confirmed"), (False, "GitHub did not confirm")],
+)
+def test_disconnecting_reports_what_github_said(
+    api: FakePrismApi, revoked: bool, text: str
+) -> None:
+    def disconnect(request: httpx.Request) -> httpx.Response:
+        assert request.headers["X-CSRF-Token"] == CSRF
+        api.routes["GET /api/me"] = httpx.Response(401)
+        return httpx.Response(200, json={"revoked_at_github": revoked})
+
+    api.routes["POST /api/me/disconnect"] = disconnect
+    at = _open(view="settings")
+    next(c for c in at.checkbox if c.label.startswith("Sign me out")).check().run()
+    assert text in _html(_click(at, "Disconnect GitHub"))
+
+
+def test_settings_in_the_demo_offer_nothing_to_delete(demo_mode: None) -> None:
+    at = _open()
+    _click(at, "Start review: explore the demo")
+    at = _click(at, "Settings")
+    assert "Nothing to set in the demo" in _html(at)
+    assert len(at.checkbox) == 0

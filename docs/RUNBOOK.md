@@ -1,0 +1,180 @@
+# Runbook: running PRISM for a customer
+
+Updated 2026-12-14. For the person operating PRISM on one Linux server.
+
+**What has been rehearsed:** the whole stack in this guide, on the maintainer's Windows machine
+with Docker Desktop, throwaway keys and a self-signed certificate. That included a sample review,
+a backup and a restore. **What has not:** a real server, a public certificate, a real GitHub App,
+rootless Docker, or moving to a new machine. Rehearse those before a customer connects.
+
+Every `docker compose` command below means:
+
+```bash
+docker compose --env-file deploy/production.env -f deploy/docker-compose.yml <command>
+```
+
+## 1. First set-up
+
+Needs your approval and accounts: a server, a domain name and a GitHub App.
+
+1. **Server.** A current Debian or Ubuntu LTS with 2 CPUs and 4 GB memory. Choose an encrypted
+   disk if the provider offers one. Allow incoming ports 22, 80 and 443 only. Use SSH keys, turn
+   off password sign-in and turn on automatic security updates.
+2. **Docker.** Install Docker Engine from Docker's own package repository.
+3. **Domain.** Point the name at the server. Caddy gets the HTTPS certificate by itself.
+4. **GitHub App.** Create a separate one for production. Settings:
+
+   | Setting | Value |
+   |---|---|
+   | Callback URL | `https://<domain>/api/auth/github/callback` |
+   | Expire user authorization tokens | On |
+   | Webhook | Off (PRISM uses none) |
+   | Repository permissions | Contents: read. Pull requests: read. Metadata: read. Nothing else. |
+   | Where it can be installed | Only your account for testing; any account for a customer |
+
+   Create a client secret and a private key. Never paste either into a chat or commit them.
+5. **Folders and key.** User 10002 is the account PRISM runs as inside its containers.
+
+   ```bash
+   sudo install -d -m 700 -o 10002 -g 10002 /var/lib/prism/workspaces
+   sudo install -d -m 700 /var/lib/prism/backups
+   sudo install -d -m 755 /etc/prism
+   sudo install -m 400 -o 10002 -g 10002 downloaded-key.pem /etc/prism/github-app.pem
+   shred -u downloaded-key.pem
+   ```
+6. **Settings.** Copy `deploy/production.env.example` to `deploy/production.env`, fill it in and
+   run `chmod 600 deploy/production.env`. PRISM refuses to start with unsafe settings, such as
+   short keys or plain http.
+7. **Pin the base images.** In `deploy/Dockerfile` and `deploy/docker-compose.yml`, replace
+   `docker:29-cli`, `python:3.14-slim`, `uv`, `caddy:2` and `postgres:16` with digests
+   (`docker image inspect --format '{{index .RepoDigests 0}}' <image>`). This is not done yet.
+8. **Build and start.**
+
+   ```bash
+   docker build -t prism-scanners:0.2.0 scanners-image
+   docker compose --env-file deploy/production.env -f deploy/docker-compose.yml up -d --build
+   ```
+9. **Check.** These must return 200: `/api/health`, `/api/health/ready`, `/api/health/worker`.
+   `/api/docs` must return 404. Sign in, install the App on a test repository, activate yourself
+   (§2) and review one pull request.
+
+### Rootless Docker
+
+The worker controls Docker, and whoever controls Docker controls the server. A break-in to the
+worker would therefore be a break-in to everything. Running scans in a second, rootless Docker
+limits the damage to one unprivileged account.
+
+Set it up for a dedicated account with Docker's rootless guide. Then:
+
+- build the scanner image in **that** Docker;
+- set `PRISM_DOCKER_SOCKET` to its socket and `PRISM_DOCKER_GID` to that account's group;
+- let that account pass through the workspace folder: `setfacl -m u:<account>:x /var/lib/prism/workspaces`;
+- run a sample review, and confirm that all three scanners succeed and findings appear.
+
+**Not tested yet.** Treat a review with zero findings on the sample pull request as a failure.
+
+## 2. Customers
+
+```bash
+docker compose … exec worker prism-admin workspaces                 # list
+docker compose … exec worker prism-admin activate acme --daily-limit 20 --retention-days 90
+docker compose … exec worker prism-admin suspend acme               # stop new reviews
+docker compose … exec worker prism-admin metrics --days 30 --workspace acme
+docker compose … exec worker prism-admin delete-workspace acme --yes # permanent
+```
+
+A workspace appears the first time someone from that GitHub account signs in. It can browse but
+not start reviews until you activate it.
+
+**Offboarding:** offer the export (Settings → Prepare export), ask the customer to uninstall the
+App, run `delete-workspace`, then confirm in writing. Say that backups keep the deleted data
+until they expire, 7 days by default.
+
+## 3. Updating and rolling back
+
+```bash
+docker compose … exec backup /bin/bash /backup.sh --once
+git pull --ff-only
+PRISM_VERSION=<new tag> docker compose … up -d --build
+```
+
+Use a new `PRISM_VERSION` each time, so the previous image stays available. The worker finishes
+its current review before it stops. To roll back, start the previous version again. If the update
+changed the database, restore the backup too (§4).
+
+After changing any scanner version, run `tests/test_scanner_suppression.py`.
+
+## 4. Backups
+
+The `backup` service writes one verified file a day and keeps 7 days. **They sit on the same
+server.** Copy them elsewhere, encrypted, before a customer relies on PRISM. This is not
+automated. Keep `production.env` and the App key in a password manager: without
+`PRISM_TOKEN_ENCRYPTION_KEY`, users must sign in again after a restore.
+
+Restore into a new database and look at the counts:
+
+```bash
+docker compose … exec backup ls /backups
+docker compose … exec backup /bin/bash /restore.sh <file> prism_restore
+```
+
+To switch over, stop everything that writes, then swap the names:
+
+```bash
+docker compose … stop api worker ui backup
+docker compose … exec postgres psql -U prism -d postgres \
+  -c 'ALTER DATABASE prism RENAME TO prism_before_restore' \
+  -c 'ALTER DATABASE prism_restore RENAME TO prism'
+docker compose … up -d
+```
+
+Delete `prism_before_restore` only when you are sure. A restore brings back data that was deleted
+after the backup, so repeat those deletions.
+
+## 5. Changing keys
+
+| Key | Steps | Effect |
+|---|---|---|
+| GitHub App private key | Create a second key in GitHub, replace the file, `up -d --force-recreate worker`, delete the old key in GitHub | None |
+| GitHub client secret | Create a new one, update `production.env`, `up -d`, delete the old one | None |
+| Token encryption key | Move the old key to `PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS`, set a new key, raise `…_VERSION` by 1, `up -d`, run `prism-admin rotate-tokens`, then clear `…_PREVIOUS` | None |
+| Session secret | Replace it and `up -d` | Open pages must be reloaded |
+| Postgres password | Change it in Postgres, then in `production.env`, then `up -d` | Short outage |
+
+## 6. Watching
+
+Use any outside uptime service on these three addresses, every few minutes:
+
+| Address | A failure means |
+|---|---|
+| `/api/health` | The server, Caddy or the API is down |
+| `/api/health/ready` | The database is down |
+| `/api/health/worker` | No worker: reviews will wait forever |
+
+Check weekly: disk space (`df -h`), that yesterday's backup exists, and failed reviews in
+`prism-admin metrics`. No alert is set up until you choose and configure a service.
+
+Logs: `docker compose … logs --since 1h api worker`. They are JSON, and known tokens and keys are
+removed. They should contain no customer code; report it as a defect if they do.
+
+## 7. Problems
+
+| Symptom | First step |
+|---|---|
+| Reviews stay QUEUED | Look at the worker's logs; check `PRISM_DOCKER_GID` |
+| Every scanner fails | `docker image ls`: is `prism-scanners:0.2.0` there? |
+| "Review incomplete" | Open the review; it names the scanner or file that failed |
+| Sign-in fails | The callback URL must match exactly; check the client secret |
+| "GitHub rate limit" | Wait. The limit resets within an hour |
+| Disk full | Check backups and Docker images (`docker image prune`) |
+
+## 8. Security incident
+
+1. **Contain.** `docker compose … stop caddy` takes PRISM offline and keeps the evidence.
+2. **Cut off GitHub.** Delete the App's private key and client secret in GitHub. If in doubt,
+   suspend the App's installations. No one can then read repositories through PRISM.
+3. **Keep evidence.** Save the logs and a database backup. Do not delete or rebuild yet.
+4. **Work out** which workspaces, reviews and tokens were affected, from the audit log.
+5. **Tell the customer** promptly and plainly: what happened, what was exposed, what to do. Legal
+   deadlines may apply, so take professional advice.
+6. **Recover** on a clean server with new keys. Write down the cause and the fix.

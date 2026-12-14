@@ -57,6 +57,13 @@ def get_auth_keys(settings: SettingsDep) -> AuthKeys:
         raise ProblemError(503, "auth-not-configured", "Sign-in is not configured") from None
 
 
+def limit_sign_in(request: Request) -> None:
+    """Slow down anyone hammering the sign-in routes, by client address."""
+    address = request.client.host if request.client else "unknown"
+    if not request.app.state.login_limiter.allow(address):
+        raise ProblemError(429, "too-many-requests", "Too many requests", detail="Wait a minute.")
+
+
 AuthKeysDep = Annotated[AuthKeys, Depends(get_auth_keys)]
 
 
@@ -75,6 +82,8 @@ def current_auth(request: Request, db: DbDep) -> Authenticated:
     user = db.get(User, session.user_id)
     if user is None:
         raise ProblemError(401, "not-authenticated", "Sign in required")
+    if not request.app.state.user_limiter.allow(str(user.id)):
+        raise ProblemError(429, "too-many-requests", "Too many requests", detail="Wait a minute.")
     db.commit()  # persists a last_seen_at update, if any
     return Authenticated(user=user, session=session, raw_session_id=raw)
 

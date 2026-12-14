@@ -295,14 +295,14 @@ verdicts: confirmed, needs review, inconclusive, rejected.">
 
 # The whole product flow. "Planned" steps are not built and say so.
 FLOW: tuple[tuple[str, str, str], ...] = (
-    ("Pull Request", "Pinned to one head commit, base and head trees compared.", "Sample PR today"),
+    ("Pull Request", "Pinned to one head commit, base and head trees compared.", "Working"),
     ("Security Scanners", "Three pinned tools in a container with no network.", "Working"),
     ("Investigation", "Agents look for what pattern rules miss.", "Planned"),
     ("Evidence Validation", "Every location checked against the audited lines.", "Working"),
     ("Deterministic Verdict", "Fixed rules set the status. No model votes.", "Working"),
     ("Review Report", "JSON and Markdown, with what was not checked.", "Working"),
 )
-FLOW_TONES: dict[str, Tone] = {"Working": "ok", "Planned": "neutral", "Sample PR today": "warn"}
+FLOW_TONES: dict[str, Tone] = {"Working": "ok", "Planned": "neutral"}
 
 
 def product_flow() -> None:
@@ -321,7 +321,7 @@ WORKFLOW: tuple[tuple[str, str], ...] = (
     (
         "Verify",
         "Reported locations must match real lines. Duplicates merge; failed checks are counted. "
-        "An independent verifier agent is planned, not built.",
+        "An independent AI verifier is planned; no AI model is connected.",
     ),
     ("Verdict", "Fixed rules set each status. Comments that try to silence a scanner are ignored."),
 )

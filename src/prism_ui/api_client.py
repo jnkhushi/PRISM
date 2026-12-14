@@ -15,6 +15,8 @@ from pydantic import BaseModel, ValidationError
 from prism.api.schemas import (
     AuditOut,
     AuditsResponse,
+    DeletedOut,
+    DisconnectOut,
     FindingsResponse,
     FixtureOut,
     FixturesResponse,
@@ -23,6 +25,7 @@ from prism.api.schemas import (
     PullDetailOut,
     PullsResponse,
     RepositoriesResponse,
+    WorkspacesResponse,
 )
 
 SESSION_COOKIE = "prism_session"
@@ -114,18 +117,60 @@ class PrismApi:
         return self._get(f"/api/fixtures/{_safe_id(fixture_id)}", FixtureOut)
 
     def create_audit(self, fixture_id: str, csrf_token: str) -> AuditOut:
+        return self._create({"fixture_id": fixture_id}, csrf_token)
+
+    def review_pull(self, repo_id: uuid.UUID, number: int, csrf_token: str) -> AuditOut:
+        body = {"repository_id": str(repo_id), "pr_number": int(number)}
+        return self._create(body, csrf_token)
+
+    def _create(self, body: dict[str, Any], csrf_token: str) -> AuditOut:
         response = self._send(
-            "POST",
-            "/api/audits",
-            json={"fixture_id": fixture_id},
-            headers={"X-CSRF-Token": csrf_token},
+            "POST", "/api/audits", json=body, headers={"X-CSRF-Token": csrf_token}
         )
         if response.status_code not in (200, 202):
             raise _error(response)
         return self._parse(response, AuditOut)
 
-    def audits(self) -> AuditsResponse:
-        return self._get("/api/audits", AuditsResponse)
+    def audits(self, repo_id: uuid.UUID | None = None) -> AuditsResponse:
+        params = {"repository_id": str(repo_id)} if repo_id else None
+        return self._get("/api/audits", AuditsResponse, params)
+
+    def cancel_audit(self, audit_id: uuid.UUID, csrf_token: str) -> None:
+        self._change("POST", f"/api/audits/{audit_id}/cancel", csrf_token)
+
+    def delete_audit(self, audit_id: uuid.UUID, csrf_token: str) -> None:
+        self._change("DELETE", f"/api/audits/{audit_id}", csrf_token)
+
+    def rate_finding(
+        self, audit_id: uuid.UUID, public_id: str, rating: str, csrf_token: str
+    ) -> None:
+        if not re.fullmatch(r"[A-Z0-9-]{1,32}", public_id):
+            raise ApiError(404, "not-found", "Not found")
+        path = f"/api/audits/{audit_id}/findings/{public_id}/feedback"
+        self._change("PUT", path, csrf_token, json={"rating": rating})
+
+    # --- Settings ------------------------------------------------------------------------------
+
+    def workspaces(self) -> WorkspacesResponse:
+        return self._get("/api/workspaces", WorkspacesResponse)
+
+    def export_repository(self, repo_id: str) -> bytes:
+        response = self._send("GET", f"/api/repositories/{uuid.UUID(repo_id)}/export.json")
+        if response.status_code != 200:
+            raise _error(response)
+        return response.content
+
+    def delete_repository_reviews(self, repo_id: str, csrf_token: str) -> int:
+        path = f"/api/repositories/{uuid.UUID(repo_id)}/reviews"
+        return self._parse(self._change("DELETE", path, csrf_token), DeletedOut).deleted_reviews
+
+    def disconnect(self, csrf_token: str) -> bool:
+        response = self._change("POST", "/api/me/disconnect", csrf_token)
+        return self._parse(response, DisconnectOut).revoked_at_github
+
+    def delete_account(self, csrf_token: str) -> bool:
+        response = self._change("DELETE", "/api/me", csrf_token)
+        return self._parse(response, DisconnectOut).revoked_at_github
 
     def audit(self, audit_id: uuid.UUID) -> AuditOut:
         return self._get(f"/api/audits/{audit_id}", AuditOut)
@@ -160,6 +205,12 @@ class PrismApi:
         if response.status_code != 200:
             raise _error(response)
         return self._parse(response, model)
+
+    def _change(self, method: str, path: str, csrf_token: str, **kwargs: Any) -> httpx.Response:
+        response = self._send(method, path, headers={"X-CSRF-Token": csrf_token}, **kwargs)
+        if not response.is_success:
+            raise _error(response)
+        return response
 
     def _parse[M: BaseModel](self, response: httpx.Response, model: type[M]) -> M:
         try:

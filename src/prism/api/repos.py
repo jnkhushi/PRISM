@@ -86,10 +86,11 @@ def _last_checked(db: Session, user_id: uuid.UUID) -> datetime | None:
     return value
 
 
-def _ensure_fresh(
+def ensure_fresh(
     db: Session,
     user_id: uuid.UUID,
     factory: Callable[[], GitHubRestClient],
+    settings: Settings,
     *,
     force: bool,
 ) -> datetime | None:
@@ -97,7 +98,9 @@ def _ensure_fresh(
     checked = _last_checked(db, user_id)
     if force or checked is None or now - checked > REPO_ACCESS_TTL:
         try:
-            sync_user_access(db, factory(), user_id, now)
+            sync_user_access(
+                db, factory(), user_id, now, auto_activate=settings.workspace_auto_activate
+            )
         except GitHubApiError as exc:
             db.rollback()
             raise github_problem(exc) from None
@@ -106,16 +109,19 @@ def _ensure_fresh(
     return checked
 
 
-def _viewable_repo(
+def viewable_repo(
     db: Session,
     user_id: uuid.UUID,
     repo_id: uuid.UUID,
     factory: Callable[[], GitHubRestClient],
+    settings: Settings,
+    *,
+    minimum: str = "read",
 ) -> Repository:
-    decision = check_repo_access(db, user_id, repo_id)
+    decision = check_repo_access(db, user_id, repo_id, minimum=minimum)
     if decision is AccessDecision.STALE:
-        _ensure_fresh(db, user_id, factory, force=True)
-        decision = check_repo_access(db, user_id, repo_id)
+        ensure_fresh(db, user_id, factory, settings, force=True)
+        decision = check_repo_access(db, user_id, repo_id, minimum=minimum)
     repo = db.get(Repository, repo_id) if decision is AccessDecision.ALLOWED else None
     if repo is None:
         raise ProblemError(404, "not-found", "Not found")
@@ -130,7 +136,7 @@ def list_installations(
     factory: ClientFactoryDep,
     refresh: bool = False,
 ) -> InstallationsResponse:
-    checked = _ensure_fresh(db, auth.user.id, factory, force=refresh)
+    checked = ensure_fresh(db, auth.user.id, factory, settings, force=refresh)
     rows = db.scalars(
         select(Installation)
         .join(Repository, Repository.installation_id == Installation.id)
@@ -159,11 +165,12 @@ def list_installations(
 def list_repositories(
     auth: AuthDep,
     db: DbDep,
+    settings: SettingsDep,
     factory: ClientFactoryDep,
     installation_id: uuid.UUID | None = None,
     refresh: bool = False,
 ) -> RepositoriesResponse:
-    checked = _ensure_fresh(db, auth.user.id, factory, force=refresh)
+    checked = ensure_fresh(db, auth.user.id, factory, settings, force=refresh)
     query = (
         select(Repository, RepoAccess.permission)
         .join(RepoAccess, RepoAccess.repository_id == Repository.id)
@@ -192,10 +199,14 @@ def list_repositories(
 
 @router.get("/repositories/{repo_id}/pulls")
 def list_pulls(
-    repo_id: uuid.UUID, auth: AuthDep, db: DbDep, factory: ClientFactoryDep
+    repo_id: uuid.UUID,
+    auth: AuthDep,
+    db: DbDep,
+    settings: SettingsDep,
+    factory: ClientFactoryDep,
 ) -> PullsResponse:
     """Open pull requests, most recently updated first (FR-PR-1)."""
-    repo = _viewable_repo(db, auth.user.id, repo_id, factory)
+    repo = viewable_repo(db, auth.user.id, repo_id, factory, settings)
     limit = 100
     try:
         pulls = factory().list_open_pulls(repo.full_name, limit=limit)
@@ -219,7 +230,7 @@ def get_pull(
     factory: ClientFactoryDep,
 ) -> PullDetailOut:
     """A pull request's changed files, stats and scope assessment (FR-PR-2, FR-PR-3)."""
-    repo = _viewable_repo(db, auth.user.id, repo_id, factory)
+    repo = viewable_repo(db, auth.user.id, repo_id, factory, settings)
     client = factory()
     try:
         detail = client.get_pull(repo.full_name, number)

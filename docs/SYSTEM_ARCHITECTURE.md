@@ -4,7 +4,7 @@
 
 ---
 
-> **Implementation note (2026-12-11).** The deterministic part of the pipeline is built and runs on a fixture pull request: `src/prism/review` (engine), `src/prism/worker` (queue and worker), `src/prism/api/audits.py` (API) and `scanners-image/` (isolated scanners). Agents, the verifier and GitHub tarball fetch are not built. What is built, and where it deviates from this design, is in [CURRENT_STATUS.md](CURRENT_STATUS.md).
+> **Implementation note (2026-12-11).** The deterministic part of the pipeline is built and runs on a fixture pull request: `src/prism/review` (engine), `src/prism/worker` (queue and worker), `src/prism/api/audits.py` (API) and `scanners-image/` (isolated scanners). **2026-12-14:** GitHub pull requests are reviewed too, by fetching only the changed files instead of a tarball. Agents and a connected verifier are not built. What is built, and where it deviates from this design, is in [CURRENT_STATUS.md](CURRENT_STATUS.md).
 
 ## 1. Architecture at a glance
 

@@ -22,8 +22,15 @@ from prism.api.authz import permission_from_github
 from prism.api.sessions import AuthKeys, store_user_tokens, token_context
 from prism.core.config import Settings
 from prism.core.crypto import DecryptionError
-from prism.db.models import GitHubUserToken, Installation, RepoAccess, Repository, User
-from prism.github.rest import GitHubRestClient
+from prism.db.models import (
+    GitHubUserToken,
+    Installation,
+    RepoAccess,
+    Repository,
+    User,
+    Workspace,
+)
+from prism.github.rest import GitHubInstallation, GitHubRestClient
 from prism.github.user_oauth import GitHubOAuthError, refresh_user_token
 
 logger = logging.getLogger(__name__)
@@ -106,8 +113,32 @@ class SyncResult:
     skipped_installations: int
 
 
+def _upsert_workspace(
+    db: Session, install: GitHubInstallation, *, auto_activate: bool
+) -> uuid.UUID:
+    """The customer this installation belongs to, found by GitHub account ID, not by name."""
+    return db.execute(
+        pg_insert(Workspace)
+        .values(
+            id=uuid.uuid7(),
+            github_account_id=install.account_id,
+            login=install.account_login,
+            status="ACTIVE" if auto_activate else "PENDING",
+        )
+        .on_conflict_do_update(
+            index_elements=["github_account_id"], set_={"login": install.account_login}
+        )
+        .returning(Workspace.id)
+    ).scalar_one()
+
+
 def sync_user_access(
-    db: Session, client: GitHubRestClient, user_id: uuid.UUID, now: datetime
+    db: Session,
+    client: GitHubRestClient,
+    user_id: uuid.UUID,
+    now: datetime,
+    *,
+    auto_activate: bool = False,
 ) -> SyncResult:
     """Replace the user's cached repository access with what GitHub reports now."""
     seen_repo_ids: set[uuid.UUID] = set()
@@ -120,7 +151,9 @@ def sync_user_access(
             continue
         # Upserts, not select-then-insert: two syncs can run at once (two requests from one
         # user, or two users sharing an installation) and must not hit unique violations.
+        workspace_id = _upsert_workspace(db, gh_install, auto_activate=auto_activate)
         install_values = {
+            "workspace_id": workspace_id,
             "account_login": gh_install.account_login,
             "account_type": gh_install.account_type,
             "permissions": dict(gh_install.permissions),

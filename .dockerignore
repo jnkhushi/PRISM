@@ -1,0 +1,18 @@
+# Only what deploy/Dockerfile needs is sent to Docker. Everything else is excluded, so a new
+# secret or data file can never end up in an image by accident.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!alembic.ini
+!streamlit_app.py
+!src
+!migrations
+!fixtures
+!.streamlit/config.toml
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key

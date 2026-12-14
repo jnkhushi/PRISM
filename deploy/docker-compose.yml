@@ -1,0 +1,192 @@
+# Production stack for one Linux server (TECH_STACK D-18). Setup steps: docs/RUNBOOK.md.
+#   docker compose --env-file deploy/production.env -f deploy/docker-compose.yml up -d
+#
+# Only Caddy has public ports. Postgres is on a network without internet access. Only the
+# worker can reach Docker, and the worker accepts no connections.
+name: prism-production
+
+x-app: &app
+  image: prism-app:${PRISM_VERSION:-local}
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=128m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logging
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-api-env: &api-env
+  PRISM_ENVIRONMENT: production
+  PRISM_LOG_FORMAT: json
+  PRISM_DATABASE_URL: postgresql+psycopg://prism:${PRISM_POSTGRES_PASSWORD:?}@postgres:5432/prism
+  PRISM_GITHUB_APP_CLIENT_ID: ${PRISM_GITHUB_APP_CLIENT_ID:?}
+  PRISM_GITHUB_APP_SLUG: ${PRISM_GITHUB_APP_SLUG:?}
+  PRISM_TOKEN_ENCRYPTION_KEY: ${PRISM_TOKEN_ENCRYPTION_KEY:?}
+  PRISM_TOKEN_ENCRYPTION_KEY_VERSION: ${PRISM_TOKEN_ENCRYPTION_KEY_VERSION:-1}
+  PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS: ${PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS:-}
+  PRISM_SESSION_SECRET: ${PRISM_SESSION_SECRET:?}
+  PRISM_GITHUB_APP_CLIENT_SECRET: ${PRISM_GITHUB_APP_CLIENT_SECRET:?}
+  PRISM_GITHUB_OAUTH_REDIRECT_URL: https://${PRISM_DOMAIN:?}/api/auth/github/callback
+  PRISM_UI_BASE_URL: https://${PRISM_DOMAIN:?}
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      PRISM_DOMAIN: ${PRISM_DOMAIN:?}
+      PRISM_TLS: ${PRISM_TLS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      edge:
+        ipv4_address: 172.30.10.250
+        # The UI reaches the API at the public https address, through this same proxy.
+        aliases: ["${PRISM_DOMAIN:?}"]
+    logging: *logging
+    depends_on: [api, ui]
+
+  ui:
+    <<: *app
+    command: >-
+      streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port 8501
+    # No database, GitHub or session secrets here: the UI never needs them.
+    environment:
+      PRISM_UI_ENVIRONMENT: production
+      PRISM_UI_API_URL: https://${PRISM_DOMAIN:?}
+      PRISM_UI_PUBLIC_API_URL: https://${PRISM_DOMAIN:?}
+      SSL_CERT_FILE: ${PRISM_UI_CA_FILE:-}
+      HOME: /tmp
+    networks: [edge]
+    mem_limit: 768m
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+
+  api:
+    <<: *app
+    command: prism-api
+    environment:
+      <<: *api-env
+      PRISM_API_HOST: 0.0.0.0
+      # Believe the client address only when it comes from Caddy.
+      PRISM_FORWARDED_ALLOW_IPS: 172.30.10.250
+    networks: [edge, data]
+    mem_limit: 512m
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    command: prism-worker
+    environment:
+      <<: *api-env
+      PRISM_GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_key
+      PRISM_SCANNER_MODE: docker
+      PRISM_SCANNER_IMAGE: prism-scanners:0.2.0
+      PRISM_WORKSPACE_DIR: ${PRISM_WORKSPACE_DIR:-/var/lib/prism/workspaces}
+      DOCKER_CONFIG: /tmp/docker
+    secrets: [github_app_key]
+    volumes:
+      # Same path inside and outside: the Docker daemon resolves the scan mount on the host.
+      - ${PRISM_WORKSPACE_DIR:-/var/lib/prism/workspaces}:${PRISM_WORKSPACE_DIR:-/var/lib/prism/workspaces}
+      # Controlling Docker means controlling the server (threat TH-23). Point this at a
+      # rootless Docker socket before taking a customer; docs/RUNBOOK.md has the steps.
+      - ${PRISM_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    group_add: ["${PRISM_DOCKER_GID:?}"]
+    networks: [egress, data]
+    mem_limit: 768m
+    # Long enough for a running scan to finish before an update replaces the worker.
+    stop_grace_period: 6m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    restart: "no"
+    environment:
+      <<: *api-env
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: prism
+      POSTGRES_USER: prism
+      POSTGRES_PASSWORD: ${PRISM_POSTGRES_PASSWORD:?}
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    networks: [data]
+    shm_size: 128m
+    mem_limit: 1g
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prism -d prism"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/backup.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: prism
+      PGDATABASE: prism
+      PGPASSWORD: ${PRISM_POSTGRES_PASSWORD:?}
+      BACKUP_KEEP_DAYS: ${PRISM_BACKUP_KEEP_DAYS:-7}
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - ./restore.sh:/restore.sh:ro
+      - ${PRISM_BACKUP_DIR:-/var/lib/prism/backups}:/backups
+    networks: [data]
+    mem_limit: 256m
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    depends_on:
+      postgres: { condition: service_healthy }
+
+networks:
+  edge:
+    # Caddy's fixed address lies outside the range Docker hands out to other containers.
+    ipam: { config: [{ subnet: 172.30.10.0/24, ip_range: 172.30.10.0/25 }] }
+  egress:
+  data:
+    internal: true
+
+volumes:
+  caddy_data:
+  postgres_data:
+
+secrets:
+  github_app_key:
+    file: ${PRISM_GITHUB_APP_KEY_PATH:?}

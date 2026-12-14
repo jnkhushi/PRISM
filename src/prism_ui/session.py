@@ -13,6 +13,7 @@ from prism_ui.settings import get_ui_settings
 
 DEMO_ENTERED = "prism_demo_entered"
 DEMO_REVIEWS = "prism_demo_reviews"
+LEFT_NOTICE = "prism_left"  # shown once on the landing page after disconnecting
 
 # Tests replace these two hooks; nothing else in the app needs to know about them.
 transport_override: httpx.BaseTransport | None = None

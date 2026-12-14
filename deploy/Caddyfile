@@ -1,0 +1,28 @@
+# One HTTPS origin for the UI and the API, so the session cookie reaches both (D-14).
+# Caddy gets and renews the certificate by itself. PRISM_TLS is empty in production; set it to
+# "tls internal" only to rehearse on a machine without a public domain.
+{
+	admin off
+}
+
+{$PRISM_DOMAIN} {
+	{$PRISM_TLS}
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+	handle /api/* {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy ui:8501
+	}
+}

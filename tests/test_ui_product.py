@@ -8,7 +8,7 @@ import httpx
 import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
-from ui_fake import COOKIE, REPO_ID, FakePrismApi
+from ui_fake import COOKIE, REPO_ID, FakePrismApi, pull_detail
 
 import prism_ui.session as ui_session
 from prism.api.schemas import (
@@ -203,11 +203,9 @@ def test_landing_explains_product_workflow_and_limits(
     assert "Zero findings is not a statement that the code is secure." in html
     for label in ("CONFIRMED", "NEEDS_REVIEW", "INCONCLUSIVE", "REJECTED"):
         assert label in html
-    assert "complete deterministic review of a labelled sample pull request" in html
-    assert (
-        "Not built yet: reviews of GitHub pull requests, LLM agents, the verifier, "
-        "dependency scanning and evaluation."
-    ) in html
+    assert "needs a PRISM server with a registered GitHub App" in html
+    assert "No AI model runs today." in html
+    assert "Not built yet: AI investigation, dependency scanning and evaluation." in html
     assert "DEMO DATA" not in html
 
 
@@ -283,11 +281,21 @@ def test_unknown_view_is_rejected(fake: FakePrismApi) -> None:
     assert "This link is not valid" in _html(_run(view="admin"))
 
 
-def test_start_review_is_disabled_with_reason(fake: FakePrismApi) -> None:
+def test_too_large_pull_request_cannot_be_started(fake: FakePrismApi) -> None:
+    fake.routes[f"GET /api/repositories/{REPO_ID}/pulls/42"] = pull_detail(too_large=True)
     at = _run(repo=REPO_ID, pr="42")
+    assert "Start review" not in [b.label for b in at.button]
+    assert any(c.value.startswith("Too large to review.") for c in at.caption)
+
+
+def test_fictional_demo_pull_request_cannot_be_started(demo_mode: None) -> None:
+    at = _run()
+    next(b for b in at.button if b.label.startswith("Start review")).click().run()
+    next(b for b in at.button if b.label == "Open repository 2").click().run()
+    next(b for b in at.button if b.label == "Open pull request 1").click().run()
     button = next(b for b in at.button if b.label == "Start review")
-    assert button.disabled
-    assert "GitHub App" in (button.help or "")
+    assert button.disabled and "fictional" in (button.help or "")
+    assert "This pull request is fictional" in _html(at)
 
 
 # --- Demo mode -------------------------------------------------------------------------------

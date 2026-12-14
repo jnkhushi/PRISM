@@ -108,7 +108,7 @@ Built as the deterministic review slice (decisions D1–D4). Details: `docs/CURR
 | `prism-scanners` image + isolated runner | ✅ Done | Pinned base digest, hash-pinned Bandit, checksummed Opengrep and Gitleaks; all isolation flags; a test runs the real image |
 | Adapters: Bandit, Opengrep (PRISM-owned rules), Gitleaks | ✅ Done | Schema-validated; failures make the review partial |
 | OSV-Scanner | ⏳ Deferred (D2) | |
-| Safe tarball fetch from GitHub | ⛔ Blocked: GitHub App not registered | Fixtures are read from the repository instead |
+| Safe fetch from GitHub | 🟡 Built 2026-12-14, unproven with a real App | Changed files by object ID instead of a tarball |
 | Base-vs-head "introduced" | 🟡 Partial | Uses added lines; the base is not scanned separately |
 
 ### P3 — DiffMap, findings model, report (2–3 weeks)

@@ -38,7 +38,7 @@ TOOLS = ("bandit", "opengrep", "gitleaks")
 DEFAULT_IMAGE = "prism-scanners:0.2.0"
 CONTAINER_SRC = "/scan/src/"
 MAX_ENVELOPE_BYTES = 16 * 1024 * 1024
-MAX_FINDINGS_PER_TOOL = 500
+MAX_FINDINGS_PER_TOOL = 500  # the most important are kept; the rest are counted as a gap
 MAX_MESSAGE_CHARS = 500
 
 # The complete `docker run` argument list, built from constants (D-07). The only variables are
@@ -109,9 +109,13 @@ class _BanditIssue(_Loose):
     issue_cwe: _BanditCwe | None = None
 
 
+class _BanditError(_Loose):
+    filename: str = ""
+
+
 class _BanditOutput(_Loose):
     results: list[_BanditIssue]
-    errors: list[dict[str, Any]] = []
+    errors: list[_BanditError] = []
 
 
 class _OgPos(_Loose):
@@ -133,9 +137,13 @@ class _OgResult(_Loose):
     extra: _OgExtra
 
 
+class _OgError(_Loose):
+    path: str | None = None
+
+
 class _OgOutput(_Loose):
     results: list[_OgResult]
-    errors: list[dict[str, Any]] = []
+    errors: list[_OgError] = []
 
 
 class _GitleaksLeak(_Loose):
@@ -283,6 +291,19 @@ def parse_gitleaks(stdout: str) -> list[ScannerFinding]:
     return out
 
 
+def unreadable_files(tool: str, stdout: str) -> tuple[tuple[str, ...], int]:
+    """Files the tool reports it could not analyse, and how many errors name no file."""
+    names: list[str | None]
+    if tool == "bandit":
+        names = [e.filename for e in _BanditOutput.model_validate_json(stdout).errors]
+    elif tool == "opengrep":
+        names = [e.path for e in _OgOutput.model_validate_json(stdout).errors]
+    else:
+        return (), 0
+    paths = {container_path(name) for name in names if name}
+    return tuple(sorted(paths)), sum(1 for name in names if not name)
+
+
 PARSERS: dict[str, Callable[[str], list[ScannerFinding]]] = {
     "bandit": parse_bandit,
     "opengrep": parse_opengrep,
@@ -296,7 +317,12 @@ _OK_EXIT_CODES = {"bandit": {0, 1}, "opengrep": {0, 1}, "gitleaks": {0}}
 def interpret(raw: RawScannerResult) -> tuple[ScannerRun, list[ScannerFinding]]:
     """Validate one tool's raw output. Failures become a visible status, not an exception."""
 
-    def run(status: ScannerStatus, findings: int = 0, error: str | None = None) -> ScannerRun:
+    def run(
+        status: ScannerStatus,
+        findings: int = 0,
+        error: str | None = None,
+        unreadable: tuple[str, ...] = (),
+    ) -> ScannerRun:
         return ScannerRun(
             tool=raw.tool,
             version=raw.version,
@@ -305,6 +331,7 @@ def interpret(raw: RawScannerResult) -> tuple[ScannerRun, list[ScannerFinding]]:
             duration_ms=raw.duration_ms,
             findings=findings,
             error=error,
+            unreadable=unreadable,
         )
 
     if raw.timed_out:
@@ -316,12 +343,12 @@ def interpret(raw: RawScannerResult) -> tuple[ScannerRun, list[ScannerFinding]]:
         return run(ScannerStatus.INVALID_OUTPUT, error="output exceeded the size cap"), []
     try:
         findings = PARSERS[raw.tool](raw.stdout)
+        unreadable, unnamed = unreadable_files(raw.tool, raw.stdout)
     except (ValidationError, ValueError) as exc:
         reason = str(exc) if isinstance(exc, UnsafeScannerOutput) else "output failed validation"
         return run(ScannerStatus.INVALID_OUTPUT, error=reason), []
-    if len(findings) > MAX_FINDINGS_PER_TOOL:
-        return run(ScannerStatus.INVALID_OUTPUT, error="too many findings"), []
-    return run(ScannerStatus.SUCCEEDED, findings=len(findings)), findings
+    error = f"the tool reported {unnamed} error(s) without naming a file" if unnamed else None
+    return run(ScannerStatus.SUCCEEDED, len(findings), error, unreadable), findings
 
 
 def parse_envelope(data: bytes | str) -> list[RawScannerResult]:
@@ -380,9 +407,18 @@ def write_workspace(head: Snapshot, root: Path) -> Path:
     src = workspace / "src"
     for rel, text in head.files.items():
         target = src / rel
+        if not target.resolve().is_relative_to(src.resolve()):  # callers already refuse these
+            raise ValueError("path escapes the workspace")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text + "\n", encoding="utf-8", newline="\n")
     src.mkdir(parents=True, exist_ok=True)
+    # The scanners run as another user. Do not depend on the server's umask for them to be able
+    # to read the code: a scan that can read nothing must not look like a clean one. Keeping
+    # other people out is the job of the workspace root's own permissions (docs/RUNBOOK.md).
+    for folder, _, names in src.walk():
+        folder.chmod(0o755)
+        for name in names:
+            (folder / name).chmod(0o644)
     return workspace
 
 

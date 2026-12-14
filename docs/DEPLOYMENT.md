@@ -1,8 +1,8 @@
 # Deployment
 
-Status (2026-12-11): the **labelled demo is live** on Community Cloud at
+Status (2026-12-14): the **labelled demo is live** on Community Cloud at
 https://prism-jnkhushi.streamlit.app/. The API, worker, scanners and Postgres are not
-deployed anywhere yet. Decisions: TECH_STACK D-14 (Streamlit, Option B), D-18 (self-hosted
+deployed anywhere yet, but their containers are ready in `deploy/` and were rehearsed locally. Decisions: TECH_STACK D-14 (Streamlit, Option B), D-18 (self-hosted
 VM) and D1 (demo replay, 2026-12-11).
 
 ## Targets
@@ -69,17 +69,22 @@ Community Cloud overrides some settings regardless of `config.toml` (its docs li
 is acceptable only because the demo has no secrets, no sign-in and no real data. Do not point
 a Community Cloud app at a real PRISM API.
 
-## 2. Real deployment (later; blocked on infrastructure)
+## 2. Real deployment (ready to try; needs a server, a domain and a GitHub App)
 
-Needed before it can start: a VM (D-18), a domain with HTTPS, a registered GitHub App with
-its private key, and generated session and encryption keys. Outline:
+Follow [RUNBOOK.md](RUNBOOK.md). `deploy/docker-compose.yml` starts Caddy (HTTPS), the UI, the API,
+the worker, Postgres and a daily backup on one server. Only Caddy has public ports, only the worker
+can reach Docker, and Postgres has no internet access.
 
-1. Postgres on the VM's private network only (no public port), with persistent storage and
-   backups.
-2. API: `uv run alembic upgrade head`, then `prism-api` behind the reverse proxy.
-   `PRISM_SESSION_COOKIE_SECURE=true`. Liveness: `/api/health`; readiness: `/api/health/ready`.
-3. UI: `streamlit run streamlit_app.py` with `PRISM_UI_ENVIRONMENT=production`,
-   `PRISM_UI_API_URL` (internal) and `PRISM_UI_PUBLIC_API_URL` (public https), served on the
-   **same origin** as the API so the session cookie reaches both. The UI refuses to start
-   pages with http or localhost API URLs in production.
-4. Worker and Docker scanners: Phase 2.
+### What it would cost
+
+Monthly list prices read on 2026-12-14. The rehearsal used about 280 MB of memory when idle, plus up
+to 1 GB during a scan, so 2 CPUs and 4 GB should be enough for a pilot. That is an estimate.
+
+| Provider | 2 CPUs, 4 GB, 80 GB disk | Server backups |
+|---|---|---|
+| [Hetzner CPX22](https://www.hetzner.com/cloud/regular-performance/) | €16.99 (Helsinki) or €19.99 (Nuremberg), before VAT | +20% |
+| [DigitalOcean Basic](https://www.digitalocean.com/pricing/droplets) | $24 | +20% weekly, +30% daily |
+| [AWS Lightsail](https://aws.amazon.com/lightsail/pricing/) | $24 | $0.05 per GB |
+
+A domain name is extra; its price was not checked. **Nothing has been bought**, and the provider
+(open item O4) is the owner's decision.

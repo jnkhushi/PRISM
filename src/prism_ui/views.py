@@ -16,12 +16,19 @@ from urllib.parse import urlsplit
 
 import streamlit as st
 
-from prism.api.schemas import MeResponse, PullDetailOut, PullsResponse, RepositoriesResponse
+from prism.api.schemas import (
+    AuditOut,
+    MeResponse,
+    PullDetailOut,
+    PullsResponse,
+    RepositoriesResponse,
+)
 from prism_ui import components as ui
 from prism_ui import review_views as rv
 from prism_ui import session, theme
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.settings import config_problem, get_ui_settings
+from prism_ui.settings_view import settings_view
 
 SearchLabel = Literal["Search repositories", "Search title, author or branch"]
 MAX_PR_NUMBER = 2**31 - 1
@@ -44,7 +51,7 @@ MODE_BADGES: dict[str, tuple[str, ui.Tone]] = {
 
 
 # Review pages (prism_ui.review_views). Evaluation stays empty until Phase 7: no metrics exist.
-REVIEW_VIEWS = frozenset({"sample", "dashboard", "review", "findings", "export"})
+REVIEW_VIEWS = frozenset({"sample", "dashboard", "review", "findings", "export", "settings"})
 
 
 def page_host() -> str | None:
@@ -118,7 +125,7 @@ def route(client: PrismApi, me: MeResponse) -> None:
     if number is None:
         bad_link()
         return
-    pull_view(client, repo_id, number)
+    pull_view(client, me, repo_id, number)
 
 
 def go(**params: str) -> None:
@@ -161,11 +168,11 @@ def landing() -> None:
     ui.product_flow()
     ui.notice(
         "Current status",
-        "Working now: GitHub sign-in, repository access checks, pull request browsing, and a "
-        "complete deterministic review of a labelled sample pull request (Docker-isolated "
-        "scanners, evidence checks, deduplication, rule-based verdicts, JSON and Markdown "
-        "reports). Not built yet: reviews of GitHub pull requests, LLM agents, the verifier, "
-        "dependency scanning and evaluation.",
+        "Built: GitHub sign-in, repository access checks, and deterministic reviews of Python "
+        "pull requests (isolated scanners, evidence checks, deduplication, rule-based verdicts, "
+        "reports you can export). Connecting GitHub needs a PRISM server with a registered "
+        "GitHub App. No AI model runs today. Not built yet: AI investigation, dependency "
+        "scanning and evaluation.",
         "info",
     )
     with st.container(key="prism-split-landing"):
@@ -183,6 +190,16 @@ def landing() -> None:
 
 
 def _sign_in(demo_mode: bool) -> None:
+    left = st.session_state.pop(session.LEFT_NOTICE, None)
+    if left == "revoked":
+        ui.notice("Disconnected", "GitHub confirmed that PRISM's access was withdrawn.", "ok")
+    elif left is not None:
+        ui.notice(
+            "Disconnected here, but GitHub did not confirm",
+            "PRISM deleted its copy of your sign-in. To be sure, revoke PRISM yourself on "
+            "GitHub: Settings, Applications, Authorized GitHub Apps.",
+            "warn",
+        )
     error = None if demo_mode else st.query_params.get("login_error")
     if error:
         ui.notice(
@@ -234,6 +251,7 @@ NAV: tuple[tuple[str, str | None, str, str], ...] = (
     ("Dashboard", "dashboard", ":material/space_dashboard:", "Workspace"),
     ("Repositories", None, ":material/folder_open:", "Workspace"),
     ("Sample PR", "sample", ":material/science:", "Workspace"),
+    ("Settings", "settings", ":material/settings:", "Workspace"),
     ("Review progress", "review", ":material/timeline:", "Review"),
     ("Findings", "findings", ":material/manage_search:", "Review"),
     ("Export", "export", ":material/description:", "Review"),
@@ -267,10 +285,12 @@ def review_page(client: PrismApi, me: MeResponse, view: str) -> None:
         rv.sample_view(client, me)
     elif view == "dashboard":
         rv.dashboard_view(client)
+    elif view == "settings":
+        settings_view(client, me)
     elif view == "review":
-        rv.review_view(client)
+        rv.review_view(client, me)
     elif view == "findings":
-        rv.findings_view(client)
+        rv.findings_view(client, me)
     else:
         rv.export_view(client)
 
@@ -296,7 +316,8 @@ EVAL_STATUS: tuple[tuple[str, ...], ...] = (
     ("Deterministic engine", "Working", "Configuration A without dependency scanning"),
     ("Labelled dataset", "Not built", "Real pull requests with known problems, and controls"),
     ("Evaluation harness", "Not built", "Runs each configuration and stores a run ID"),
-    ("Agents and verifier", "Not built", "Needed for configurations B, C and D"),
+    ("Verifier", "Rules built, no model", "Needed for configuration D"),
+    ("Investigation agents", "Not built", "Needed for configurations B and C"),
 )
 
 
@@ -415,6 +436,7 @@ def pulls_view(client: PrismApi, repo_id: uuid.UUID) -> None:
     try:
         with st.spinner("Loading open pull requests…"):
             pulls = client.pulls(repo_id)
+            reviews = _latest_reviews(client, repo_id)
     except ApiError as exc:
         show_api_error(exc)
         return
@@ -459,13 +481,34 @@ def pulls_view(client: PrismApi, repo_id: uuid.UUID) -> None:
                     )
                 ui.badges(
                     ("Draft", "neutral") if pull.draft else ("Ready", "info"),
-                    ("Not reviewed", "neutral"),
+                    _review_badge(reviews.get(pull.number), pull.head_sha),
                     inline=True,
                 )
                 if ui.open_row("pull request", n):
                     go(repo=str(repo_id), pr=str(pull.number))
     with st.expander("Table view"):
         st.dataframe(_pull_table(pulls), hide_index=True, width="stretch")
+
+
+def _latest_reviews(client: PrismApi, repo_id: uuid.UUID) -> dict[int, AuditOut]:
+    """The newest review of each pull request. The API lists them newest first."""
+    latest: dict[int, AuditOut] = {}
+    for audit in client.audits(repo_id).items:
+        if audit.repository_id == str(repo_id):
+            latest.setdefault(audit.pr_number, audit)
+    return latest
+
+
+def _review_badge(audit: AuditOut | None, head_sha: str) -> tuple[str, ui.Tone]:
+    if audit is None or audit.status == "CANCELLED":
+        return ("Not reviewed", "neutral")
+    if audit.head_sha != head_sha:
+        return ("New commits since the review", "warn")
+    return {
+        "COMPLETED": ("Reviewed", "ok"),
+        "PARTIAL": ("Reviewed with gaps", "warn"),
+        "FAILED": ("Review failed", "danger"),
+    }.get(audit.status, ("Review running", "info"))  # type: ignore[return-value]
 
 
 def _pull_table(pulls: PullsResponse) -> dict[str, list[Any]]:
@@ -479,12 +522,13 @@ def _pull_table(pulls: PullsResponse) -> dict[str, list[Any]]:
     }
 
 
-def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
+def pull_view(client: PrismApi, me: MeResponse, repo_id: uuid.UUID, number: int) -> None:
     if st.button("Pull requests", key="back", type="tertiary", icon=":material/arrow_back:"):
         go(repo=str(repo_id))
     try:
         with st.spinner("Loading the pull request from GitHub…"):
             pr = client.pull(repo_id, number)
+            review = _latest_reviews(client, repo_id).get(number)
     except ApiError as exc:
         show_api_error(exc)
         return
@@ -523,7 +567,7 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
         _scope_coverage(pr)
         _changed_files(pr)
     with side, st.container(key="prism-panel-review"):
-        _review_panel(pr)
+        _review_panel(client, me, repo_id, pr, review)
 
 
 def _changed_files(pr: PullDetailOut) -> None:
@@ -547,29 +591,55 @@ def _changed_files(pr: PullDetailOut) -> None:
     )
 
 
-def _review_panel(pr: PullDetailOut) -> None:
+def _review_panel(
+    client: PrismApi,
+    me: MeResponse,
+    repo_id: uuid.UUID,
+    pr: PullDetailOut,
+    review: AuditOut | None,
+) -> None:
     ui.section("Review")
     ui.facts(
-        ("Status", "Not reviewed"),
+        ("Status", _review_badge(review, pr.head_sha)[0]),
         ("Head commit", pr.head_sha[:12]),
         ("Base commit", pr.base_sha[:12]),
     )
-    st.button(
-        "Start review",
-        disabled=True,
-        width="stretch",
-        help="Reviews of GitHub pull requests need the PRISM GitHub App, which is not "
-        "registered yet. Try the sample pull request instead.",
+    if get_ui_settings().demo_mode:
+        st.button(
+            "Start review",
+            disabled=True,
+            width="stretch",
+            help="This repository is fictional, so there is no code to review.",
+        )
+        ui.notice(
+            "This pull request is fictional",
+            "There is no code behind it, so nothing can be scanned. The real engine runs on the "
+            "labelled sample pull request.",
+            "neutral",
+        )
+        if st.button("Open the sample pull request", type="primary", width="stretch"):
+            go(view="sample")
+        return
+
+    if review is not None and review.status != "CANCELLED":
+        if st.button("Open the latest review", width="stretch"):
+            go(view="review", audit=review.id)
+    if pr.scope.too_large:
+        st.caption(
+            "Too large to review. Splitting it into smaller pull requests also helps people."
+        )
+    elif st.button("Start review", type="primary", width="stretch", icon=":material/play_arrow:"):
+        try:
+            audit = client.review_pull(repo_id, pr.number, me.csrf_token)
+        except ApiError as exc:
+            ui.notice("The review did not start", exc.detail or exc.title, "warn")
+        else:
+            go(view="review", audit=audit.id)
+    st.caption(
+        "PRISM reads the changed files at this commit, scans them without network access and "
+        "deletes its copy. It never runs your code and writes nothing to GitHub."
     )
-    ui.notice(
-        "Reviews of GitHub pull requests are not available yet",
-        "They need the PRISM GitHub App (not registered yet). The engine itself works: run it "
-        "on the labelled sample pull request. Nothing here has been scanned.",
-        "neutral",
-    )
-    if st.button("Open the sample pull request", type="primary", width="stretch"):
-        go(view="sample")
-    if pr.html_url.startswith(GITHUB_WEB) and not get_ui_settings().demo_mode:
+    if pr.html_url.startswith(GITHUB_WEB):
         st.link_button("Open on GitHub", pr.html_url, width="stretch")
 
 
@@ -609,6 +679,8 @@ def show_api_error(exc: ApiError) -> None:
         ui.notice("PRISM API is not reachable", "Check that the API server is running.", "danger")
     elif exc.slug == "auth-not-configured":
         ui.notice("Sign-in is not configured", "The server has no GitHub App settings yet.", "warn")
+    elif exc.status == 429:
+        ui.notice("Too many requests", "Wait a minute, then reload this page.", "warn")
     else:
         ui.notice("Something went wrong", exc.title, "danger")
 

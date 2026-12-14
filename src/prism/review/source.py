@@ -1,13 +1,13 @@
-"""Review intake: load the pull request's base and head trees as untrusted, read-only data.
+"""Review intake: a pull request's base and head content as untrusted, read-only data.
 
-Only fixtures are supported in this milestone (decision D4): GitHub pull requests need the
-GitHub App, which is not registered yet. Repository content is read as bytes and never
-imported, executed or installed.
+Fixtures are loaded here. GitHub pull requests are fetched by the worker (``prism.github.fetch``)
+and arrive as the same ``ReviewSource``. Repository content is read as bytes and never imported,
+executed or installed.
 """
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from prism.review.models import PullRequestRef
@@ -24,7 +24,10 @@ class SourceError(Exception):
 
 @dataclass(frozen=True)
 class Snapshot:
-    """One tree: relative POSIX path -> text, plus files skipped and why."""
+    """Files of one commit: relative POSIX path -> text, plus files skipped and why.
+
+    Fixtures hold the whole tree; GitHub pull requests hold only the files they change.
+    """
 
     files: dict[str, str]
     skipped: dict[str, str]
@@ -46,6 +49,7 @@ class ReviewSource:
     pr: PullRequestRef
     base: Snapshot
     head: Snapshot
+    renames: dict[str, str] = field(default_factory=dict)  # head path -> merge-base path
 
 
 def normalise_text(data: bytes) -> str | None:

@@ -52,6 +52,12 @@ class StatusReason(StrEnum):
     SCANNER_HIGH_OVERRIDE = "SCANNER_HIGH_OVERRIDE"
     DETERMINISTIC_SECRET_MATCH = "DETERMINISTIC_SECRET_MATCH"  # noqa: S105 - a reason code
     VERIFIER_NOT_RUN = "VERIFIER_NOT_RUN"
+    VERIFIER_FAILED = "VERIFIER_FAILED"
+    BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+    VERIFIER_CONFIRMED = "VERIFIER_CONFIRMED"
+    VERIFIER_REFUTED = "VERIFIER_REFUTED"
+    VERIFIER_DISAGREES_WITH_HIGH = "VERIFIER_DISAGREES_WITH_HIGH"
+    VERIFIER_UNDETERMINED = "VERIFIER_UNDETERMINED"
 
 
 class ScannerStatus(StrEnum):
@@ -80,9 +86,13 @@ class _Frozen(BaseModel):
 
 
 class PullRequestRef(_Frozen):
-    """What was audited. For fixtures the SHAs are content hashes of the trees, not Git SHAs."""
+    """What was audited. For fixtures the SHAs are content hashes of the trees, not Git SHAs.
 
-    source: str  # "FIXTURE" (GitHub audits are not available until the App is registered)
+    For GitHub, ``base_sha`` is the tip of the base branch and ``merge_base_sha`` is the commit
+    the changes are measured from, so later commits on the base branch never look like the PR's.
+    """
+
+    source: str  # "FIXTURE" or "GITHUB"
     fixture_id: str | None = None
     repository: str
     number: int
@@ -92,11 +102,13 @@ class PullRequestRef(_Frozen):
     head_ref: str
     base_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     head_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    merge_base_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
 
 
 class ChangedFile(_Frozen):
     path: str
-    status: str  # added | modified | removed
+    status: str  # added | modified | removed | renamed | unknown (content not read)
+    previous_path: str | None = None  # renamed files: the path at the merge base
     additions: int
     deletions: int
     is_python: bool
@@ -155,6 +167,8 @@ class ScannerRun(_Frozen):
     duration_ms: int
     findings: int
     error: str | None = None
+    # Files the tool said it could not read. Its silence about them proves nothing.
+    unreadable: tuple[str, ...] = ()
 
 
 class EvidenceResult(_Frozen):

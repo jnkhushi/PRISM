@@ -10,6 +10,7 @@ files; rate limits are signalled by 403/429 with ``x-ratelimit-remaining: 0`` (w
 ``x-ratelimit-reset``) or ``retry-after``.
 """
 
+import hashlib
 import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -65,6 +66,7 @@ class RepoPermissionFlags(_Model):
 
 class GitHubInstallation(_Model):
     id: int = Field(gt=0)
+    account_id: int = Field(gt=0)
     account_login: str = Field(min_length=1, max_length=39)
     account_type: str
     permissions: dict[str, str] = Field(default_factory=dict)
@@ -111,6 +113,41 @@ class PullDetail(PullSummary):
     additions: int = Field(ge=0)
     deletions: int = Field(ge=0)
     commits: int = Field(ge=0)
+
+
+class CompareFile(_Model):
+    filename: str = Field(min_length=1, max_length=4096)
+    status: str
+    previous_filename: str | None = Field(default=None, max_length=4096)
+
+
+class Comparison(_Model):
+    """The merge base of two commits, and which files GitHub considers renamed."""
+
+    merge_base_sha: str
+    files: list[CompareFile]
+
+    @field_validator("merge_base_sha")
+    @classmethod
+    def _check_sha(cls, value: str) -> str:
+        if not SHA_RE.fullmatch(value):
+            raise ValueError("not a commit SHA")
+        return value
+
+
+class TreeEntry(_Model):
+    path: str = Field(min_length=1, max_length=4096)
+    mode: str
+    type: str
+    sha: str
+    size: int | None = Field(default=None, ge=0)
+
+    @field_validator("sha")
+    @classmethod
+    def _check_sha(cls, value: str) -> str:
+        if not SHA_RE.fullmatch(value):
+            raise ValueError("not a Git object ID")
+        return value
 
 
 class PullFile(_Model):
@@ -161,6 +198,7 @@ class GitHubRestClient:
                     GitHubInstallation,
                     {
                         "id": raw.get("id"),
+                        "account_id": account.get("id"),
                         "account_login": account.get("login"),
                         "account_type": account.get("type"),
                         "permissions": raw.get("permissions") or {},
@@ -199,6 +237,58 @@ class GitHubRestClient:
             limit=MAX_PR_FILES,
         )
         return [self._parse(PullFile, raw) for raw in items], truncated
+
+    def compare(self, full_name: str, base_sha: str, head_sha: str) -> Comparison:
+        """Where the pull request branched off, and its renames (GitHub lists up to 300 files)."""
+        raw = self._get_json(
+            f"/repos/{_repo_path(full_name)}/compare/{_sha(base_sha)}...{_sha(head_sha)}",
+            {"per_page": 1},  # commits are not needed; files always come with the first page
+        )
+        if not isinstance(raw, dict):
+            raise GitHubApiError("GitHub returned an unexpected comparison", code="malformed")
+        return self._parse(
+            Comparison,
+            {
+                "merge_base_sha": _sub_object(raw, "merge_base_commit").get("sha"),
+                "files": raw.get("files") or [],
+            },
+        )
+
+    def get_tree(self, full_name: str, commit_sha: str) -> tuple[list[TreeEntry], bool]:
+        """Every entry of a commit's tree, and whether GitHub cut the list short."""
+        raw = self._get_json(
+            f"/repos/{_repo_path(full_name)}/git/trees/{_sha(commit_sha)}", {"recursive": "1"}
+        )
+        if not isinstance(raw, dict) or not isinstance(raw.get("tree"), list):
+            raise GitHubApiError("GitHub returned an unexpected tree", code="malformed")
+        entries = [self._parse(TreeEntry, item) for item in raw["tree"]]
+        return entries, raw.get("truncated") is not False
+
+    def get_blob(self, full_name: str, sha: str, *, max_bytes: int) -> bytes:
+        """One file's exact bytes. Stops reading at ``max_bytes``; checks the Git object ID."""
+        url = f"{self._base}/repos/{_repo_path(full_name)}/git/blobs/{_sha(sha)}"
+        headers = {**self._headers, "Accept": "application/vnd.github.raw+json"}
+        data = bytearray()
+        try:
+            with self._http.stream(
+                "GET", url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                if response.status_code != 200:
+                    raise _error_for(response)
+                for chunk in response.iter_bytes():
+                    data += chunk
+                    if len(data) > max_bytes:
+                        raise GitHubApiError(
+                            "GitHub sent more data than the file's size", code="malformed"
+                        )
+        except httpx.HTTPError as exc:
+            raise GitHubApiError(
+                f"Could not reach GitHub ({type(exc).__name__})", code="unreachable"
+            ) from None
+        content = bytes(data)
+        if git_blob_id(content) != sha:
+            raise GitHubApiError("File content does not match its Git ID", code="malformed")
+        return content
 
     # --- Plumbing ------------------------------------------------------------------------------
 
@@ -277,6 +367,18 @@ def _json(response: httpx.Response) -> Any:
         raise GitHubApiError(
             "GitHub returned a response that is not JSON", code="malformed"
         ) from None
+
+
+def git_blob_id(content: bytes) -> str:
+    """The ID Git gives this content. SHA-1 identifies it here; it is not a security boundary."""
+    header = f"blob {len(content)}\0".encode()
+    return hashlib.sha1(header + content, usedforsecurity=False).hexdigest()
+
+
+def _sha(value: str) -> str:
+    if not SHA_RE.fullmatch(value):
+        raise ValueError("expected a Git object ID")
+    return value
 
 
 def _positive(value: int) -> int:

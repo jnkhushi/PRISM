@@ -213,8 +213,7 @@ def test_pull_detail(fake: FakePrismApi) -> None:
     assert "In scope: Python changes" in html
     assert "Coverage-limited" not in html
     assert "Over the size limit" not in html
-    assert "Reviews of GitHub pull requests are not available yet" in html
-    assert "Nothing here has been scanned." in html
+    assert "Not reviewed" in html
     assert _links(at) == {"Open on GitHub": "https://github.com/acme/payments-api/pull/42"}
     files = at.dataframe[0].value
     assert list(files["File"]) == ["pay/refunds.py", "README.md", "old.py"]
@@ -237,7 +236,9 @@ def test_hostile_title_and_branch_are_plain_text(fake: FakePrismApi) -> None:
     html = _html(at)
     assert "onerror" not in html
     assert "evil.example" not in html
-    assert at.markdown.len == 0 and at.caption.values == []  # nothing GitHub-sourced as Markdown
+    # Captions render Markdown, so only PRISM's own fixed sentence may appear in one.
+    assert at.markdown.len == 0
+    assert [c.split(" ", 2)[:2] for c in at.caption.values] == [["PRISM", "reads"]]
 
 
 def test_too_large_and_incomplete_pull_is_flagged(fake: FakePrismApi) -> None:

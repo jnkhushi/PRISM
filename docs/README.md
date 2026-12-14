@@ -17,6 +17,9 @@ Read them in this order:
 
 Working documents (not part of the approved set):
 
+- [EXECUTION_LOG.md](EXECUTION_LOG.md): **the latest work, test evidence, blockers and next actions**
+- [RUNBOOK.md](RUNBOOK.md): running PRISM for a customer (set-up, backups, keys, incidents)
+- [CUSTOMER_SECURITY_OVERVIEW.md](CUSTOMER_SECURITY_OVERVIEW.md): draft security overview for customers
 - [CURRENT_STATUS.md](CURRENT_STATUS.md): **what is built now**, the approved D1–D4 decisions, and deviations from the design
 - [P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md): scanner licence decision (O2, closed) and Anthropic data terms (O3, pending your approval)
 - [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md): switch from React to a Streamlit thin client (Option B approved 2026-12-07; ZIP upload deferred)

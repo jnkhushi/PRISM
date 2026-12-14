@@ -24,18 +24,41 @@ REASON_TEXT = {
     ),
     "DETERMINISTIC_SECRET_MATCH": "A secret pattern matched on a line this pull request added.",
     "VERIFIER_NOT_RUN": "Evidence is real, but no independent verifier has run yet.",
+    "VERIFIER_FAILED": "Evidence is real, but the independent verifier gave no usable answer.",
+    "BUDGET_EXHAUSTED": (
+        "Evidence is real, but the spending limit was reached before it was verified."
+    ),
+    "VERIFIER_CONFIRMED": (
+        "An independent verifier tried to disprove this and could not; its evidence was checked."
+    ),
+    "VERIFIER_REFUTED": (
+        "An independent verifier found evidence that this is not a problem; it was checked."
+    ),
+    "VERIFIER_DISAGREES_WITH_HIGH": "The independent verifier disagrees with the scanner.",
+    "VERIFIER_UNDETERMINED": "The independent verifier could not settle this with evidence.",
 }
 STATUS_TEXT = {
     VerificationStatus.NEEDS_HUMAN_REVIEW: (
         " A high-severity result is never dismissed automatically, so a person must decide."
     ),
-    VerificationStatus.UNCERTAIN: " Without verification the result stays inconclusive.",
+    VerificationStatus.UNCERTAIN: " Without proof either way it stays inconclusive.",
 }
+
+
+UNDECIDED = frozenset(
+    {
+        "VERIFIER_NOT_RUN",
+        "VERIFIER_FAILED",
+        "BUDGET_EXHAUSTED",
+        "VERIFIER_DISAGREES_WITH_HIGH",
+        "VERIFIER_UNDETERMINED",
+    }
+)
 
 
 def explain(status: VerificationStatus, reason: str) -> str:
     """Plain-language reason for a status, as shown in reports and the UI."""
-    extra = STATUS_TEXT.get(status, "") if reason == "VERIFIER_NOT_RUN" else ""
+    extra = STATUS_TEXT.get(status, "") if reason in UNDECIDED else ""
     return REASON_TEXT[reason] + extra
 
 
@@ -112,7 +135,8 @@ def to_markdown(result: ReviewResult) -> str:
         ]
     out += [
         f"- Pull request: {_code_span(pr.repository)} #{pr.number}: {_code_span(pr.title)}",
-        f"- Head: `{pr.head_sha}`  Base: `{pr.base_sha}`",
+        f"- Head: `{pr.head_sha}`  Base: `{pr.base_sha}`"
+        + (f"  Merge base: `{pr.merge_base_sha}`" if pr.merge_base_sha else ""),
         f"- Scanner mode: {result.toolchain.scanner_mode}"
         f"  Image: {_code_span(result.toolchain.image)}",
         f"- Engine: {result.engine_version}",
@@ -139,7 +163,13 @@ def to_markdown(result: ReviewResult) -> str:
     out += ["", "## Findings", ""]
     if not result.findings:
         out.append("No findings were produced.")
+    previous: bool | None = None
     for f in result.findings:
+        if f.introduced is not previous:  # findings are sorted: this pull request's come first
+            previous = f.introduced
+            count = sum(g.introduced is f.introduced for g in result.findings)
+            where = "On lines this pull request adds" if f.introduced else "Already there before"
+            out += [f"**{where}: {count}**", ""]
         evidence = "\n".join(f"{n:>4}  {text}" for n, text in f.evidence.lines)
         out += [
             f"### {f.public_id}: {f.title}",

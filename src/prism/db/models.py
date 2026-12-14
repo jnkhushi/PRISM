@@ -6,19 +6,22 @@ hashes, GitHub user tokens encrypted with AES-256-GCM (``prism.core.crypto.Token
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Identity,
     Index,
     Integer,
     LargeBinary,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -54,6 +57,43 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+WORKSPACE_STATUSES = ("PENDING", "ACTIVE", "SUSPENDED")
+
+
+class Workspace(Base):
+    """One customer: a GitHub account (organisation or user) that installed the App.
+
+    GitHub decides who belongs to it: a user reaches a workspace only through repositories
+    GitHub currently lets them read, so removing someone there removes them here. New
+    workspaces are PENDING until the operator activates them (``prism-admin activate``).
+    """
+
+    __tablename__ = "workspaces"
+    __table_args__ = (
+        CheckConstraint("status IN ('PENDING', 'ACTIVE', 'SUSPENDED')", name="status"),
+        CheckConstraint("daily_review_limit >= 0", name="daily_review_limit"),
+        CheckConstraint("retention_days BETWEEN 1 AND 365", name="retention_days"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    # The account's numeric ID: logins can be renamed and later reused by someone else.
+    github_account_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
+    login: Mapped[str] = mapped_column(String(GITHUB_LOGIN_MAX), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PENDING", server_default="PENDING"
+    )
+    daily_review_limit: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=50, server_default="50"
+    )
+    retention_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=90, server_default="90"
+    )
+    # Reviews started on ``usage_day``. A counter, so deleting reviews does not reset it.
+    usage_day: Mapped[date | None] = mapped_column(Date)
+    usage_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[datetime] = _created_at()
+
+
 class Installation(Base):
     """One installation of the PRISM GitHub App on a user or organisation account."""
 
@@ -64,6 +104,10 @@ class Installation(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
     github_installation_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
+    # NULL only for rows recorded before workspaces existed; the next sync fills it in.
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
+    )
     account_login: Mapped[str] = mapped_column(String(GITHUB_LOGIN_MAX), nullable=False)
     account_type: Mapped[str] = mapped_column(String(20), nullable=False)
     # Snapshot of the permissions GitHub reports for the installation.
@@ -208,6 +252,13 @@ class Audit(Base):
     __tablename__ = "audits"
     __table_args__ = (
         CheckConstraint("source IN ('FIXTURE', 'GITHUB')", name="source"),
+        # A review of customer code always says whose it is.
+        CheckConstraint(
+            "(source = 'FIXTURE' AND fixture_id IS NOT NULL AND repository_id IS NULL "
+            "AND workspace_id IS NULL) OR (source = 'GITHUB' AND fixture_id IS NULL "
+            "AND repository_id IS NOT NULL AND workspace_id IS NOT NULL)",
+            name="owner",
+        ),
         # FR-AUD-6: one active audit per requester, fixture and head content.
         Index(
             "uq_audits_active",
@@ -217,11 +268,28 @@ class Audit(Base):
             unique=True,
             postgresql_where=text("status NOT IN ('COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED')"),
         ),
+        # The same for GitHub: the whole team shares one active review of a commit.
+        Index(
+            "uq_audits_active_github",
+            "repository_id",
+            "pr_number",
+            "head_sha",
+            unique=True,
+            postgresql_where=text("status NOT IN ('COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED')"),
+        ),
+        Index("ix_audits_workspace_id_created_at", "workspace_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
-    requested_by: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    # NULL after that person deletes their account: the team keeps its review history.
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    repository_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True
     )
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     fixture_id: Mapped[str | None] = mapped_column(String(64))
@@ -230,6 +298,7 @@ class Audit(Base):
     pr_title: Mapped[str] = mapped_column(Text, nullable=False)  # untrusted
     base_sha: Mapped[str] = mapped_column(String(40), nullable=False)
     head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    merge_base_sha: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED")
     current_stage: Mapped[str | None] = mapped_column(String(24))
     is_partial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -253,7 +322,12 @@ class Job(Base):
     audit_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("audits.id", ondelete="CASCADE"), unique=True, nullable=False
     )
+    # Copied from the audit so the queue can share workers fairly between customers.
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
     state: Mapped[str] = mapped_column(String(8), nullable=False, default="READY")
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # retry later
     attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
     lease_owner: Mapped[str | None] = mapped_column(String(64))
@@ -306,6 +380,67 @@ class FindingRow(Base):
     introduced: Mapped[bool] = mapped_column(Boolean, nullable=False)
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+FEEDBACK_RATINGS = ("CORRECT", "INCORRECT", "UNSURE")
+
+
+class FindingFeedback(Base):
+    """What a person said about a finding. It never changes the verdict."""
+
+    __tablename__ = "finding_feedback"
+    __table_args__ = (
+        CheckConstraint("rating IN ('CORRECT', 'INCORRECT', 'UNSURE')", name="rating"),
+    )
+
+    finding_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("findings.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    rating: Mapped[str] = mapped_column(String(16), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkerHeartbeat(Base):
+    """When each worker last looked for work. Old rows mean a worker stopped."""
+
+    __tablename__ = "worker_heartbeats"
+
+    worker_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class LlmCall(Base):
+    """Spending ledger for model calls: cost and sizes only, never prompts or code.
+
+    No code path creates these rows today: model calls are disabled until decision O3.
+    """
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (
+        CheckConstraint("state IN ('RESERVED', 'SETTLED')", name="state"),
+        CheckConstraint("(state = 'SETTLED') = (actual_usd IS NOT NULL)", name="settled"),
+        CheckConstraint("reserved_usd > 0", name="reserved_usd"),
+        Index("ix_llm_calls_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    # Kept when the review or person is deleted: money already spent still counts.
+    audit_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("audits.id", ondelete="SET NULL"), index=True
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(8), nullable=False, default="RESERVED")
+    reserved_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    actual_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Report(Base):

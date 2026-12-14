@@ -147,6 +147,37 @@ def refresh_user_token(
     )
 
 
+def revoke_grant(
+    http: httpx.Client,
+    *,
+    api_url: str,
+    api_version: str,
+    client_id: str,
+    client_secret: SecretStr,
+    access_token: SecretStr,
+) -> bool:
+    """Withdraw the user's authorization at GitHub. Every token PRISM holds for them dies.
+
+    False means GitHub did not confirm it; the caller still deletes its own copy.
+    """
+    try:
+        response = http.request(
+            "DELETE",
+            f"{api_url.rstrip('/')}/applications/{client_id}/grant",
+            auth=(client_id, client_secret.get_secret_value()),
+            headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": api_version,
+                "User-Agent": USER_AGENT,
+            },
+            json={"access_token": access_token.get_secret_value()},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError:
+        return False
+    return response.status_code == 204
+
+
 def _token_request(
     http: httpx.Client, github_web_url: str, data: dict[str, str], *, now: datetime
 ) -> UserTokens:

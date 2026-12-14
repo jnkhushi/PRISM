@@ -62,14 +62,18 @@ class TokenCipher:
     """AES-256-GCM encryption for secrets stored in the database.
 
     ``context`` is bound to the ciphertext as associated data, so a value encrypted for one
-    user or column cannot be copied into another row and still decrypt.
+    user or column cannot be copied into another row and still decrypt. ``previous`` is the key
+    before a rotation: it still decrypts old rows and is never used to encrypt.
     """
 
-    def __init__(self, key: bytes, *, version: int = 1) -> None:
+    def __init__(
+        self, key: bytes, *, version: int = 1, previous: TokenCipher | None = None
+    ) -> None:
         if len(key) != 32:
             raise ValueError("TokenCipher needs a 32-byte key")
         self._aead = AESGCM(key)
         self.version = version
+        self._previous = previous
 
     def encrypt(self, plaintext: str, *, context: str) -> bytes:
         nonce = os.urandom(NONCE_BYTES)
@@ -83,5 +87,7 @@ class TokenCipher:
         try:
             plain = self._aead.decrypt(nonce, sealed, context.encode("utf-8"))
         except InvalidTag:
+            if self._previous is not None:
+                return self._previous.decrypt(blob, context=context)
             raise DecryptionError("Ciphertext failed authentication") from None
         return plain.decode("utf-8")

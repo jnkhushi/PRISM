@@ -4,6 +4,7 @@ output is fed in as the container's raw envelope, exactly as the Docker runner r
 """
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import replace
@@ -40,6 +41,7 @@ from prism.review.scanners import (
     parse_envelope,
     parse_gitleaks,
     parse_opengrep,
+    write_workspace,
 )
 from prism.review.source import ReviewSource, Snapshot, SourceError, load_fixture, load_tree
 from prism.review.verdicts import VerdictInput, decide
@@ -238,10 +240,12 @@ def test_interpret_turns_failures_into_visible_statuses(
         assert items == [] and run.error
 
 
-def test_too_many_findings_is_invalid_output() -> None:
+def test_too_many_findings_are_kept_not_thrown_away() -> None:
+    # Discarding all 501 hid real problems. The pipeline keeps the most important 500 and marks
+    # the review partial: see test_review_coverage.py.
     issues = [bandit_issue("B602", 5, "x") for _ in range(501)]
     run, items = interpret(raw("bandit", _bandit(*issues), exit_code=1))
-    assert run.status is ScannerStatus.INVALID_OUTPUT and items == []
+    assert run.status is ScannerStatus.SUCCEEDED and run.findings == len(items) == 501
 
 
 @pytest.mark.parametrize(
@@ -715,3 +719,14 @@ def test_real_docker_scanners_match_the_recording(tmp_path: Path) -> None:
 
     assert key(live) == key(replayed)
     assert list(tmp_path.iterdir()) == []  # the workspace was removed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no umask")
+def test_scanners_can_read_the_workspace_under_a_strict_umask(tmp_path: Path) -> None:
+    previous = os.umask(0o077)
+    try:
+        workspace = write_workspace(Snapshot({"pkg/app.py": "x = 1"}, {}), tmp_path)
+    finally:
+        os.umask(previous)
+    assert (workspace / "src" / "pkg").stat().st_mode & 0o777 == 0o755
+    assert (workspace / "src" / "pkg" / "app.py").stat().st_mode & 0o777 == 0o644

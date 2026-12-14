@@ -1,8 +1,31 @@
 # Current status
 
-Updated 2026-12-11. This page records what is built, what is partial, and where the code
+Updated 2026-12-14. This page records what is built, what is partial, and where the code
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
+
+## Milestone: reviews of GitHub pull requests (2026-12-14)
+
+Work log with evidence: [EXECUTION_LOG.md](EXECUTION_LOG.md). **PRISM has still never signed in to,
+or been installed on, the real GitHub**, because no GitHub App is registered.
+
+| Area | Built | Proven by |
+|---|---|---|
+| Review of a GitHub pull request | Request, access check, pinned commit, short-lived token for one repository, changed files fetched by object ID, same engine | Tests against a simulated GitHub. The fetch code and scanners also ran once on a real public pull request, without sign-in. |
+| Workspaces | One per GitHub account; GitHub repository access is membership; new ones wait for activation | Isolation tests on every review endpoint |
+| Limits | Daily reviews per workspace, request rates, one running review per commit, fair queue | Tests with Postgres |
+| Data control | Cancel, delete, export, disconnect, delete account, retention clean-up | Tests and a browser check |
+| Operations | `prism-admin`, JSON logs, worker health, production containers, backup and restore | Tests and one local rehearsal |
+| Verifier rules | The provider-independent half: evidence pack, answer checks, spending ledger, consent | Tests with fake answers. **No model is connected and the worker cannot call one.** |
+
+Deviations from the approved design, for the owner to confirm:
+
+| Document | Design | Implemented | Why |
+|---|---|---|---|
+| SYSTEM_ARCHITECTURE §3 | Download a tarball of the repository | Fetch only the files the pull request changes, by Git object ID | Less customer code is copied, and there is no archive to attack. Cost: scanners do not see unchanged files. |
+| REQUIREMENTS §2.6 | Findings kept until the user deletes them | 90 days by default, set per workspace | Holding less customer data is safer |
+| DATA_MODEL | No tenant concept | `workspaces` table; reviews belong to it | Needed for limits, deletion and offboarding |
+| Roadmap proposal 3.4 | Database row-level security | Not built; one query helper enforces access | Recommended before two companies share one server |
 
 ## Milestone: deterministic review slice (approved decisions D1–D4, 2026-12-11)
 
@@ -14,7 +37,7 @@ involved anywhere (O3 is still pending).
 | D1 Cloud demo | Community Cloud runs the real engine in the visitor's session. Only the scanner step is replayed, from a run recorded with the real scanner image on the same fixture. The replay refuses if the fixture content differs. The UI and reports say so. |
 | D2 Scanners | Bandit, Opengrep with PRISM-owned rules, and Gitleaks, in one pinned Docker image. OSV-Scanner is deferred. Build-time downloads are pinned and checksummed. |
 | D3 Verdicts | Evidence fails → REJECTED, except HIGH+ → NEEDS_REVIEW (never dropped). Gitleaks secret on an added line with valid evidence → CONFIRMED. Other valid HIGH+ → NEEDS_REVIEW. Otherwise → INCONCLUSIVE. Repository text never affects a verdict. |
-| D4 API scope | Fixture reviews are open to any signed-in user and readable only by the requester. They carry `source = FIXTURE` everywhere. GitHub PR reviews stay disabled until the GitHub App is registered. |
+| D4 API scope | Fixture reviews are open to any signed-in user and readable only by the requester. They carry `source = FIXTURE` everywhere. GitHub PR reviews were added on 2026-12-14 (see above). |
 
 ### What runs
 
@@ -71,7 +94,6 @@ Anyone else's review returns 404, the same as a review that does not exist.
 | DATA_MODEL `audits` | Audit belongs to a repository and PR | `source` (`FIXTURE` or `GITHUB`) and `fixture_id`; repository and PR stored as text | Fixture reviews have no GitHub repository row |
 | API_DESIGN §2.3 | SSE progress stream | The UI polls `GET /api/audits/{id}` every 2 seconds | Streamlit cannot consume SSE without a custom component, which the UI rules forbid |
 | API_DESIGN §2.4 | Triage endpoints | Not built | Phase 3 |
-| SYSTEM_ARCHITECTURE §3 | Tarball fetch from GitHub | Fixture trees read from the repository | GitHub App not registered |
 | AGENT_ARCHITECTURE §8.4 | Verdict rules include the verifier's result | Verifier recorded as `verifier:not_run` in every trace | Agents wait on O3 |
 
 ### Tests
@@ -91,7 +113,7 @@ PRISM publishes no accuracy, precision or recall figures. None have been measure
 
 ## Still blocked or not built
 
-- **GitHub App registration** (needs the maintainer's GitHub account). It blocks real sign-in and reviews of real pull requests.
+- **GitHub App registration** (needs the maintainer's GitHub account). The code for sign-in and reviews is built; nothing can prove it against real GitHub until then.
 - **O3** (sending code to an LLM provider). It blocks Phases 4–6 agents.
-- **Self-hosted deployment** (no VM yet). Until then the API, worker and Postgres run only locally.
-- OSV-Scanner, base-commit scanning, full DiffMap and AST context, triage, the verifier agent and evaluation.
+- **Self-hosted deployment** (no VM yet). The containers and runbook are ready and were rehearsed locally.
+- OSV-Scanner, base-commit scanning, full DiffMap and AST context, triage, a connected AI verifier and evaluation.

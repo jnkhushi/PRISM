@@ -115,18 +115,22 @@ Defaults in `REQUIREMENTS.md §2.6`. A daily purge job deletes expired LLM paylo
 Built and tested (see `docs/CURRENT_STATUS.md`):
 
 - **TH-11, TH-13:** scanners run in an isolated container (no network, read-only root and source, all capabilities dropped, no-new-privileges, non-root, memory, CPU, process and time limits). PR code is never imported or run, and no dependencies are installed.
-- **TH-12:** fixture trees refuse symlinks and files outside the tree; binary and oversized files are skipped with a reason. The tarball extractor is not built (GitHub fetch is blocked on the App).
+- **TH-12:** fixture trees refuse symlinks and files outside the tree; binary and oversized files are skipped with a reason. GitHub reviews use no archive at all: changed files are read by Git object ID, links and submodules are skipped, and paths are validated.
 - **TH-01 (scanner suppression, 2026-12-14):** inline opt-out comments and scanner configuration files in the repository are ignored by all three tools and listed in the review (`prism/review/suppression.py`). One Opengrep option used for this is internal, so it must be re-tested on every upgrade. Residual: Gitleaks' built-in path allowlist (lock files, `node_modules`) still applies and is disclosed.
 - **A5, secrets in customer code (2026-12-14):** detected secrets are masked in evidence, messages, errors, fingerprints and reports (`prism/review/redaction.py`); diffs are not stored. Residual: undetected secrets in unknown formats.
 - **TH-01, TH-02:** verdict rules read only structured fields, so instructions to reviewers have no effect; HIGH+ findings are never dropped; claims must match the audited lines. Tests cover all of this.
-- **TH-16:** reviews are scoped to the requester; any other user gets 404.
+- **TH-16, TH-17 (2026-12-14):** fixture reviews are visible only to the requester. GitHub reviews are visible only to people whose access to that repository GitHub has confirmed in the last 10 minutes; everyone else gets 404. Residual: this is enforced in application code; database row-level security is not built.
 - **TH-18:** starting a review needs the CSRF token.
+- **TH-07 (2026-12-14):** the worker requests a token for one repository, read-only, per review, and revokes nothing afterwards: it expires within an hour. It is held in memory only.
+- **TH-22, TH-27 (2026-12-14):** daily review limits, request rates, one running review per commit, size limits. Model spending limits are enforced in Postgres but nothing spends.
+- **TH-23 (2026-12-14):** the worker uses a fixed argument list and accepts no connections, but its Docker socket still equals control of the server. **Open:** rootless Docker is described in the runbook and untested.
+- **TH-24:** append-only by convention; database grants do not enforce it. **Open.**
 - **TH-26:** scanner image pinned by base digest, wheel hashes and binary checksums.
 - **Reports:** Markdown puts repository text in code spans and fences longer than any backtick run inside it; the UI shows the Markdown preview as source text, never rendered.
 
 ## 8. Security testing plan
 
-- Unit tests: path canonicalisation, tarball extractor (malicious archives), secret redaction, log scrubbing, authz checks for every endpoint (positive and negative).
+- Unit tests: path canonicalisation, GitHub fetch (hostile paths, links, oversized files), secret redaction, log scrubbing, authz checks for every endpoint (positive and negative).
 - Injection test suite (EVALUATION_PLAN §6).
 - Dependency scanning of PRISM's own repo in CI (and dogfooding PRISM on its own PRs).
 - Pre-launch: manual review of GitHub App permissions screen; CSP and cookie flags verified.

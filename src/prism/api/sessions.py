@@ -72,12 +72,27 @@ class AuthKeys:
                 session_secret=decode_key(
                     session_secret.get_secret_value(), name="PRISM_SESSION_SECRET"
                 ),
-                cipher=TokenCipher(
-                    decode_key(encryption_key.get_secret_value(), name="PRISM_TOKEN_ENCRYPTION_KEY")
-                ),
+                cipher=token_cipher(settings),
             )
         except ValueError as exc:  # the message names the setting, not its value
             raise AuthNotConfiguredError(str(exc)) from None
+
+
+def token_cipher(settings: Settings) -> TokenCipher:
+    """The cipher for stored GitHub tokens, able to read rows from before a key rotation."""
+    current, previous = settings.token_encryption_key, settings.token_encryption_key_previous
+    if current is None:
+        raise ValueError("PRISM_TOKEN_ENCRYPTION_KEY is not set")
+    version = settings.token_encryption_key_version
+    old = None
+    if previous is not None:
+        key = decode_key(previous.get_secret_value(), name="PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS")
+        old = TokenCipher(key, version=max(version - 1, 1))
+    return TokenCipher(
+        decode_key(current.get_secret_value(), name="PRISM_TOKEN_ENCRYPTION_KEY"),
+        version=version,
+        previous=old,
+    )
 
 
 # --- OAuth state -------------------------------------------------------------------------------

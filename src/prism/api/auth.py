@@ -6,8 +6,9 @@ Every failure during sign-in redirects back to the UI with one fixed error code 
 
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import RedirectResponse
+from sqlalchemy import delete, exists, select
 
 from prism.api.deps import (
     AuthDep,
@@ -16,6 +17,7 @@ from prism.api.deps import (
     DbDep,
     GitHubHttpDep,
     SettingsDep,
+    limit_sign_in,
 )
 from prism.api.schemas import MeResponse, MeUser
 from prism.api.sessions import (
@@ -37,6 +39,7 @@ from prism.api.sessions import (
 )
 from prism.core.config import Settings
 from prism.core.crypto import equal
+from prism.db.models import GitHubUserToken, UserSession
 from prism.github.user_oauth import (
     GitHubOAuthError,
     build_authorize_url,
@@ -61,7 +64,7 @@ def _to_ui(settings: Settings, error: str | None = None) -> RedirectResponse:
     return response
 
 
-@router.get("/auth/github/login")
+@router.get("/auth/github/login", dependencies=[Depends(limit_sign_in)])
 def github_login(settings: SettingsDep, db: DbDep) -> RedirectResponse:
     """Start sign-in: remember a single-use state, then send the browser to GitHub."""
     try:
@@ -94,7 +97,7 @@ def github_login(settings: SettingsDep, db: DbDep) -> RedirectResponse:
     return response
 
 
-@router.get("/auth/github/callback")
+@router.get("/auth/github/callback", dependencies=[Depends(limit_sign_in)])
 def github_callback(
     request: Request,
     settings: SettingsDep,
@@ -185,7 +188,16 @@ def me(auth: AuthDep, keys: AuthKeysDep) -> MeResponse:
 @router.post("/auth/logout", status_code=204)
 def logout(request: Request, auth: CsrfAuthDep, settings: SettingsDep, db: DbDep) -> Response:
     """Revoke the current session (FR-AUTH-4)."""
-    revoke_session(auth.session, utcnow())
+    now = utcnow()
+    revoke_session(auth.session, now)
+    others = exists().where(
+        UserSession.user_id == auth.user.id,
+        UserSession.id_hash != auth.session.id_hash,
+        UserSession.revoked_at.is_(None),
+        UserSession.expires_at > now,
+    )
+    if not db.scalar(select(others)):  # nobody is signed in, so the GitHub token is not needed
+        db.execute(delete(GitHubUserToken).where(GitHubUserToken.user_id == auth.user.id))
     record_audit(db, "logout", "success", actor_user_id=auth.user.id, client_ip=_client_ip(request))
     db.commit()
     response = Response(status_code=204)

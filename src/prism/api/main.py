@@ -4,34 +4,44 @@
 ``/api/health/ready`` also checks the database. A worker heartbeat joins it with the worker.
 """
 
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from prism import __version__
+from prism.api.account import router as account_router
 from prism.api.audits import router as audits_router
 from prism.api.auth import router as auth_router
 from prism.api.problems import install_problem_handler
+from prism.api.ratelimit import RateLimiter
 from prism.api.repos import router as repos_router
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
+from prism.db.models import WorkerHeartbeat
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    production = settings.environment == "production"
 
     app = FastAPI(
         title="PRISM API",
         version=__version__,
-        openapi_url="/api/openapi.json",
-        docs_url="/api/docs",
+        # The interactive docs describe every endpoint; useful in development only.
+        openapi_url=None if production else "/api/openapi.json",
+        docs_url=None if production else "/api/docs",
         redoc_url=None,
     )
     app.state.settings = settings
+    app.state.user_limiter = RateLimiter(settings.rate_limit_user_per_minute)
+    app.state.login_limiter = RateLimiter(settings.rate_limit_login_per_minute)
     # create_engine does not connect yet; the first request that needs the database does.
     engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     app.state.session_factory = sessionmaker(engine, expire_on_commit=False)
@@ -40,13 +50,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "X-CSRF-Token"],
     )
     install_problem_handler(app)
     app.include_router(auth_router)
     app.include_router(repos_router)
     app.include_router(audits_router)
+    app.include_router(account_router)
+
+    @app.middleware("http")
+    async def security_headers(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # Reviews hold customer code: no browser or proxy may keep a copy.
+        response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     @app.get("/api/health", tags=["ops"])
     def health() -> dict[str, str]:
@@ -63,17 +85,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"status": "unavailable", "database": "unreachable"}, 503)
         return JSONResponse({"status": "ok", "database": "ok"})
 
+    @app.get("/api/health/worker", tags=["ops"])
+    def worker_health() -> JSONResponse:
+        """503 when no worker has looked for work lately: reviews would wait forever."""
+        try:
+            with engine.connect() as connection:
+                seen = connection.execute(select(func.max(WorkerHeartbeat.last_seen_at))).scalar()
+        except SQLAlchemyError:
+            return JSONResponse({"status": "unavailable"}, 503)
+        # A worker reports between reviews, so one long review must not look like a failure.
+        limit = timedelta(seconds=settings.job_lease_seconds + 60)
+        if seen is None or datetime.now(UTC) - seen > limit:
+            return JSONResponse({"status": "no-worker"}, 503)
+        return JSONResponse({"status": "ok"})
+
     return app
 
 
 def run() -> None:
     """Entry point for ``uv run prism-api``."""
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_format)
     # log_config=None keeps uvicorn from replacing our scrubbing log handler.
     uvicorn.run(
         create_app(settings),
-        host="127.0.0.1",
-        port=8000,
+        host=settings.api_host,
+        port=settings.api_port,
+        proxy_headers=True,
+        forwarded_allow_ips=settings.forwarded_allow_ips,
+        server_header=False,
         log_config=None,
     )

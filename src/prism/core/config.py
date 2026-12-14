@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +25,8 @@ class Settings(BaseSettings):
 
     environment: Literal["development", "test", "production"] = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # "json" writes one JSON object per line, for a log collector.
+    log_format: Literal["text", "json"] = "text"
 
     # Example: postgresql+psycopg://prism:<password>@127.0.0.1:5432/prism
     # (use 127.0.0.1 rather than localhost on Windows: see .env.example)
@@ -32,6 +34,19 @@ class Settings(BaseSettings):
     # Separate database for tests that need Postgres. Its name must end in "_test": the test
     # fixtures drop and recreate every table in it. Unset = those tests are skipped.
     test_database_url: SecretStr | None = None
+
+    # Where the API listens. Containers need 0.0.0.0; only the reverse proxy may reach it there.
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, gt=0, le=65535)
+    # Proxies whose X-Forwarded-For header is believed (comma-separated addresses).
+    forwarded_allow_ips: str = "127.0.0.1"
+    # Requests per minute: per signed-in user, and per address on the sign-in routes.
+    rate_limit_user_per_minute: int = Field(default=240, gt=0)
+    rate_limit_login_per_minute: int = Field(default=20, gt=0)
+
+    # New customers wait for ``prism-admin activate`` before they can start reviews. Set true
+    # only on a development machine.
+    workspace_auto_activate: bool = False
 
     # Origins allowed to call the API from browser JavaScript. Empty: the Streamlit UI calls the
     # API from its server, and browsers only reach the API by top-level navigation (sign-in).
@@ -73,6 +88,10 @@ class Settings(BaseSettings):
     # session_secret derives CSRF tokens; token_encryption_key encrypts GitHub user tokens.
     session_secret: SecretStr | None = None
     token_encryption_key: SecretStr | None = None
+    # Key rotation: put the old key in _previous, the new one in token_encryption_key, raise the
+    # version, then run ``prism-admin rotate-tokens``. Remove _previous afterwards.
+    token_encryption_key_version: int = Field(default=1, ge=1, le=32767)
+    token_encryption_key_previous: SecretStr | None = None
     # Secure cookies are only sent over HTTPS. Turn off for plain-http local development only.
     session_cookie_secure: bool = True
 
@@ -90,6 +109,58 @@ class Settings(BaseSettings):
     # Master switch for calls to the LLM provider (REQUIREMENTS NFR-SEC-8). Off by default.
     # Phase 4's LLM client must refuse to call the API unless this is true.
     llm_enabled: bool = False
+    # Decision O3: the provider's data terms were reviewed and approved by the project owner.
+    # Both switches and the repository's own opt-in are needed before code may leave PRISM.
+    llm_data_terms_approved: bool = False
+
+    @model_validator(mode="after")
+    def _lease_outlives_a_scan(self) -> Settings:
+        # A lease that ends mid-scan would let a second worker start the same review.
+        if self.job_lease_seconds < self.scanner_timeout_seconds + 120:
+            raise ValueError(
+                "PRISM_JOB_LEASE_SECONDS must be at least PRISM_SCANNER_TIMEOUT_SECONDS + 120"
+            )
+        return self
+
+    @field_validator("token_encryption_key_previous", mode="before")
+    @classmethod
+    def _blank_means_unset(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _production_is_safe(self) -> Settings:
+        """Refuse to start rather than run in production with a development setting."""
+        if self.environment != "production":
+            return self
+        problems = []
+        if not self.session_cookie_secure:
+            problems.append("PRISM_SESSION_COOKIE_SECURE must be true")
+        if self.workspace_auto_activate:
+            problems.append("PRISM_WORKSPACE_AUTO_ACTIVATE must be false")
+        if self.scanner_mode != "docker":
+            problems.append("PRISM_SCANNER_MODE must be docker")
+        for name in ("ui_base_url", "github_oauth_redirect_url", "github_api_url"):
+            if not getattr(self, name).startswith("https://"):
+                problems.append(f"PRISM_{name.upper()} must use https")
+        for name in ("session_secret", "token_encryption_key"):
+            value = getattr(self, name)
+            if value is None or len(value.get_secret_value()) < 43:  # 32 bytes in base64
+                problems.append(f"PRISM_{name.upper()} must be a generated key")
+        if (
+            self.session_secret is not None
+            and self.token_encryption_key is not None
+            and self.session_secret.get_secret_value()
+            == self.token_encryption_key.get_secret_value()
+        ):
+            problems.append("the session and encryption keys must be different")
+        if problems:
+            raise ValueError("unsafe production settings: " + "; ".join(problems))
+        return self
+
+    @property
+    def github_app_ready(self) -> bool:
+        """Whether the worker can read pull requests as the GitHub App."""
+        return bool(self.github_app_client_id and self.github_app_private_key_file)
 
 
 @lru_cache

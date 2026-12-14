@@ -16,6 +16,7 @@ import streamlit as st
 
 from prism.api.schemas import AuditOut, FindingOut, MeResponse
 from prism_ui import components as ui
+from prism_ui import session
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.guidance import GUIDANCE, OTHER_LABEL, category_label
 from prism_ui.settings import get_ui_settings
@@ -44,6 +45,7 @@ STATUS_TONES: dict[str, ui.Tone] = {
     "FAILED": "danger",
     "RUNNING": "info",
     "QUEUED": "info",
+    "CANCELLED": "neutral",
 }
 SCANNER_MODES = {
     "RECORDED": "Replayed from a recorded run of the real image",
@@ -110,10 +112,11 @@ def _audit_id(client: PrismApi) -> uuid.UUID | None:
 def _no_review_yet() -> None:
     ui.empty_state(
         "No review has run yet",
-        "Start one from the sample pull request. Reviews of GitHub pull requests need the "
-        "GitHub App, which is not registered yet.",
+        "Open a pull request in one of your repositories, or start with the labelled sample.",
     )
     with st.container(horizontal=True, horizontal_alignment="center"):
+        if not get_ui_settings().demo_mode and st.button("Choose a repository"):
+            _go()
         if st.button("Open the sample pull request", type="primary"):
             _go(view="sample")
 
@@ -224,7 +227,7 @@ def _duration(ms: float) -> str:
     return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
 
 
-def review_view(client: PrismApi) -> None:
+def review_view(client: PrismApi, me: MeResponse) -> None:
     ui.page_header("Review progress", "Stages and scanner results from this review's own events.")
     audit_id = _audit_id(client)
     if audit_id is None:
@@ -233,8 +236,15 @@ def review_view(client: PrismApi) -> None:
 
     @st.fragment(run_every=2)
     def progress() -> None:
-        audit = client.audit(audit_id)
-        _progress(audit)
+        # This runs again after the page has finished and closed its own connection, so each
+        # refresh opens one for itself.
+        with session.api() as live:
+            try:
+                audit = live.audit(audit_id)
+            except ApiError as exc:
+                ui.notice("Could not refresh this review", exc.detail or exc.title, "warn")
+                return
+            _progress(live, me, audit)
         if audit.status in TERMINAL:
             # Stop polling: rerun the page once so the fragment is not scheduled again.
             if not st.session_state.get(f"prism_done_{audit_id}"):
@@ -242,12 +252,12 @@ def review_view(client: PrismApi) -> None:
                 st.rerun()
 
     if st.session_state.get(f"prism_done_{audit_id}"):
-        _progress(client.audit(audit_id))
+        _progress(client, me, client.audit(audit_id))
     else:
         progress()
 
 
-def _progress(audit: AuditOut) -> None:
+def _progress(client: PrismApi, me: MeResponse, audit: AuditOut) -> None:
     _identity(audit)
     with st.container(key="prism-panel-pipeline"):
         ui.pipeline_stepper(_stage_states(audit), _stage_timings(audit))
@@ -265,6 +275,10 @@ def _progress(audit: AuditOut) -> None:
     elif audit.status == "FAILED":
         ui.notice("Review failed", "No report was produced. The reason is below.", "danger")
         st.text(audit.failure_reason or "unknown")
+    elif audit.status == "CANCELLED":
+        ui.notice("Review cancelled", "It was stopped before finishing. No results were kept.")
+    elif audit.status == "QUEUED":
+        ui.notice("Waiting to start", "It starts when the reviews ahead of it finish.", "info")
     else:
         ui.notice("Review running", "This page refreshes every two seconds.", "info")
 
@@ -277,12 +291,34 @@ def _progress(audit: AuditOut) -> None:
             if st.button("Export report"):
                 _go(view="export", audit=audit.id)
 
+    _manage(client, me, audit)
     with st.container(key="prism-split-review"):
         main, side = st.columns([8, 5], gap="large")
     with main:
         _run_records(audit)
     with side:
         _provenance(audit)
+
+
+def _manage(client: PrismApi, me: MeResponse, audit: AuditOut) -> None:
+    """Cancel or delete, for people the API says may do it."""
+    if not audit.can_delete:
+        return
+    audit_id = uuid.UUID(audit.id)
+    try:
+        if audit.status not in TERMINAL:
+            if st.button("Cancel review"):
+                client.cancel_audit(audit_id, me.csrf_token)
+                st.rerun()
+            return
+        with st.expander("Delete this review"):
+            st.caption("Removes its findings and report for everyone. This cannot be undone.")
+            sure = st.checkbox("Yes, delete this review permanently")
+            if st.button("Delete review", disabled=not sure):
+                client.delete_audit(audit_id, me.csrf_token)
+                _go(view="dashboard")
+    except ApiError as exc:
+        ui.notice("That did not work", exc.detail or exc.title, "warn")
 
 
 def _run_records(audit: AuditOut) -> None:
@@ -304,7 +340,7 @@ def _run_records(audit: AuditOut) -> None:
         ui.section("Event log", "Recorded by the pipeline as each stage started and finished.")
         st.dataframe(
             {
-                "#": [e.seq for e in audit.events],
+                "#": list(range(1, len(audit.events) + 1)),
                 "Time (UTC)": [e.at.strftime("%H:%M:%S.%f")[:-3] for e in audit.events],
                 "Stage": [e.stage for e in audit.events],
                 "State": [e.state for e in audit.events],
@@ -344,12 +380,13 @@ def _provenance(audit: AuditOut) -> None:
 
 
 FILTERS: tuple[str, ...] = ("All", "CONFIRMED", "NEEDS_REVIEW", "INCONCLUSIVE", "REJECTED")
+ORIGIN_FILTERS: tuple[str, ...] = ("All lines", "Added by this PR", "Already there")
 SEVERITY_FILTERS: tuple[str, ...] = ("All", *ui.SEVERITIES)
 CATEGORY_FILTERS: tuple[str, ...] = ("All", *(g.label for g in GUIDANCE.values()), OTHER_LABEL)
 LANGUAGES = {".py": "python", ".pyi": "python", ".yaml": "yaml", ".yml": "yaml", ".json": "json"}
 
 
-def findings_view(client: PrismApi) -> None:
+def findings_view(client: PrismApi, me: MeResponse) -> None:
     ui.page_header(
         "Findings",
         "Scanner results after the evidence check, deduplication and deterministic verdicts.",
@@ -379,6 +416,11 @@ def findings_view(client: PrismApi) -> None:
         )
         return
     ui.verdict_bar(audit.counts)
+    added = sum(f.introduced for f in items)
+    ui.metrics(
+        ui.Metric("On lines this PR adds", added, hint="Listed first"),
+        ui.Metric("Already there before", len(items) - added, hint="In files this PR touches"),
+    )
     shown = _filtered(items)
     if not shown:
         ui.notice("Nothing matches these filters", "Change a filter or the search.", "neutral")
@@ -392,6 +434,7 @@ def findings_view(client: PrismApi) -> None:
             _finding_row(n, finding, selected=finding is selected)
     with right, st.container(key="prism-panel-finding"):
         finding_detail(selected, audit)
+        _feedback(client, me, audit, selected)
     with st.expander("Table view"):
         _findings_table(shown)
     ui.verdict_legend()
@@ -400,7 +443,8 @@ def findings_view(client: PrismApi) -> None:
 def _filtered(items: list[FindingOut]) -> list[FindingOut]:
     """Display filters only: every finding stays counted in the bar above."""
     with st.container(key="prism-filters"):
-        c1, c2, c3, c4 = st.columns([3, 3, 3, 5], vertical_alignment="bottom")
+        c0, c1, c2, c3, c4 = st.columns([3, 3, 3, 3, 4], vertical_alignment="bottom")
+    origin = c0.selectbox("Origin", ORIGIN_FILTERS)
     verdict = c1.selectbox("Filter by verdict", FILTERS)
     severity = c2.selectbox("Severity", SEVERITY_FILTERS)
     category = c3.selectbox("Category", CATEGORY_FILTERS)
@@ -409,7 +453,8 @@ def _filtered(items: list[FindingOut]) -> list[FindingOut]:
     return [
         f
         for f in items
-        if (verdict == "All" or present(f.status)[0].label == verdict)
+        if (origin == "All lines" or f.introduced == (origin == "Added by this PR"))
+        and (verdict == "All" or present(f.status)[0].label == verdict)
         and (severity == "All" or f.severity == severity)
         and (category == "All" or category_label(f.category) == category)
         and needle in f"{f.public_id} {f.title} {f.path} {' '.join(f.sources)}".casefold()
@@ -485,6 +530,33 @@ def finding_detail(finding: FindingOut, audit: AuditOut) -> None:
         st.code(" > ".join(finding.rule_trace), language=None)
 
 
+RATINGS = {"Correct": "CORRECT", "Wrong": "INCORRECT", "Not sure": "UNSURE"}
+
+
+def _feedback(client: PrismApi, me: MeResponse, audit: AuditOut, finding: FindingOut) -> None:
+    """One person's opinion. It measures PRISM; it never changes the verdict."""
+    if get_ui_settings().demo_mode:
+        return
+    ui.section("Is this finding right?", "Your answer measures PRISM. The verdict stays as it is.")
+    labels = {value: label for label, value in RATINGS.items()}
+    current = labels.get(finding.my_feedback or "")
+    choice = st.segmented_control(
+        "Your rating",
+        tuple(RATINGS),
+        default=current,
+        key=f"prism-rate-{audit.id}-{finding.public_id}",
+        label_visibility="collapsed",
+    )
+    if choice is None or choice == current:
+        return
+    try:
+        client.rate_finding(uuid.UUID(audit.id), finding.public_id, RATINGS[choice], me.csrf_token)
+    except ApiError as exc:
+        ui.notice("Your rating was not saved", exc.detail or exc.title, "warn")
+        return
+    st.caption("Saved.")
+
+
 def _evidence(finding: FindingOut, audit: AuditOut) -> None:
     ui.section("Evidence", "Read from the audited commit. Flagged lines are marked with >.")
     evidence = finding.evidence
@@ -535,7 +607,7 @@ def _checked(finding: FindingOut) -> None:
             f"Yes, {len(tools)} scanners" if len(tools) > 1 else "No, one scanner",
             "info" if len(tools) > 1 else "neutral",
         ),
-        ("Independent AI verifier", "Not run: not built yet", "neutral"),
+        ("Independent AI verifier", "Not run: no AI model is connected", "neutral"),
     )
 
 
@@ -567,7 +639,7 @@ def export_view(client: PrismApi) -> None:
                 else "All stages ran; limits in report",
             ),
             ("Scanner step", SCANNER_MODES.get(audit.scanner_mode or "", "unknown")),
-            ("AI verifier", "Not run: not built yet"),
+            ("AI verifier", "Not run: no AI model is connected"),
             ("Finished", _when(audit.finished_at)),
         )
     a, b = st.columns(2, gap="medium")
@@ -616,7 +688,7 @@ def dashboard_view(client: PrismApi) -> None:
     if get_ui_settings().demo_mode:
         ui.page_header("Dashboard", "Reviews started in this browser session.")
     else:
-        ui.page_header("Dashboard", "Reviews you started.")
+        ui.page_header("Dashboard", "Reviews in the repositories you can read on GitHub.")
     audits = client.audits().items
     if not audits:
         reason = "no review has run yet"
@@ -659,8 +731,11 @@ def _latest_review(client: PrismApi, audit: AuditOut) -> None:
         with st.container(horizontal=True):
             if st.button("Investigate findings", type="primary"):
                 _go(view="findings", audit=audit.id)
-            if st.button("Start another review"):
-                _go(view="sample")
+            if get_ui_settings().demo_mode:
+                if st.button("Start another review"):
+                    _go(view="sample")
+            elif st.button("Review another pull request"):
+                _go()
     with right, st.container(key="prism-panel-severity"):
         ui.section("Severity in this review", "Assigned by the scanners, before verdicts.")
         ui.severity_bars(Counter(f.severity for f in findings))

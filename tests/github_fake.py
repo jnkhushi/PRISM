@@ -1,11 +1,13 @@
 """A simulated GitHub for tests (httpx.MockTransport handler). No network calls.
 
 Covers OAuth token exchange and refresh, ``GET /user``, installations, installation
-repositories, open pull requests, pull request detail and files, with GitHub-style pagination
+repositories, pull requests, comparisons, trees, blobs and App tokens, with GitHub-style pagination
 (``Link: <...>; rel="next"``). All IDs, names and tokens are fake.
 """
 
+import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -13,12 +15,14 @@ import httpx
 from fastapi.testclient import TestClient
 
 from prism.api.sessions import SESSION_COOKIE
+from prism.github.rest import git_blob_id
 
 API = "https://api.github.com"
 UI = "http://ui.test"
 CLIENT_ID = "Iv23liTESTCLIENTID"
 ACCESS_TOKEN = "ghu_FakeAccessToken0123456789abcdefghij"
 REFRESH_TOKEN = "ghr_FakeRefreshToken0123456789abcdefghij"
+INSTALLATION_TOKEN = "ghs_FakeInstallationToken0123456789abcdef"
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 
@@ -34,17 +38,23 @@ def token_body(access: str = ACCESS_TOKEN, refresh: str = REFRESH_TOKEN) -> dict
     }
 
 
-def installation(gh_id: int, login: str, *, suspended: bool = False) -> dict[str, Any]:
+def installation(
+    gh_id: int, login: str, *, suspended: bool = False, account_id: int | None = None
+) -> dict[str, Any]:
     return {
         "id": gh_id,
-        "account": {"login": login, "type": "Organization"},
+        "account": {
+            "login": login,
+            "id": account_id if account_id is not None else gh_id + 9000,
+            "type": "Organization",
+        },
         "repository_selection": "selected",
         "permissions": {"contents": "read", "metadata": "read", "pull_requests": "read"},
         "suspended_at": "2026-12-01T00:00:00Z" if suspended else None,
     }
 
 
-def repo(gh_id: int, full_name: str, *, push: bool = False) -> dict[str, Any]:
+def repo(gh_id: int, full_name: str, *, push: bool = False, admin: bool = False) -> dict[str, Any]:
     return {
         "id": gh_id,
         "full_name": full_name,
@@ -52,7 +62,7 @@ def repo(gh_id: int, full_name: str, *, push: bool = False) -> dict[str, Any]:
         "default_branch": "main",
         "archived": False,
         "permissions": {
-            "admin": False,
+            "admin": admin,
             "maintain": False,
             "push": push,
             "triage": push,
@@ -90,6 +100,20 @@ def pull_file(
     return body
 
 
+def tree_entry(path: str, content: str | bytes | dict[str, Any]) -> dict[str, Any]:
+    """A GitHub tree entry. Pass a dict to describe a symlink, submodule or odd size."""
+    if isinstance(content, dict):
+        return {"path": path, "mode": "100644", "type": "blob", "sha": "f" * 40, **content}
+    data = content.encode() if isinstance(content, str) else content
+    return {
+        "path": path,
+        "mode": "100644",
+        "type": "blob",
+        "sha": git_blob_id(data),
+        "size": len(data),
+    }
+
+
 class FakeGitHub:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
@@ -111,6 +135,12 @@ class FakeGitHub:
         self.pulls: dict[str, list[dict[str, Any]]] = {}
         self.pull_details: dict[tuple[str, int], dict[str, Any]] = {}
         self.files: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        # commit SHA -> {path: content}. A str is a normal file; see ``tree_entry`` for others.
+        self.commits: dict[str, dict[str, str | bytes | dict[str, Any]]] = {}
+        self.merge_bases: dict[tuple[str, str], str] = {}
+        self.compare_files: list[dict[str, Any]] = []
+        self.tree_truncated = False
+        self.grants_revoked: list[str] = []
         # Force a response for a path, e.g. {"/repos/acme/app/pulls": httpx.Response(404)}.
         self.overrides: dict[str, httpx.Response] = {}
 
@@ -155,7 +185,56 @@ class FakeGitHub:
             return httpx.Response(200, json=detail) if detail else httpx.Response(404)
         if match := re.fullmatch(r"/repos/([^/]+/[^/]+)/pulls/(\d+)/files", path):
             return self._page(request, self.files.get((match[1], int(match[2])), []), key=None)
+        if path == f"/applications/{CLIENT_ID}/grant" and request.method == "DELETE":
+            self.grants_revoked.append(json.loads(request.content)["access_token"])
+            return httpx.Response(204)
+        if re.fullmatch(r"/app/installations/(\d+)/access_tokens", path):
+            return httpx.Response(
+                201,
+                json={
+                    "token": INSTALLATION_TOKEN,
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+                    "permissions": json.loads(request.content)["permissions"],
+                },
+            )
+        if match := re.fullmatch(r"/repos/[^/]+/[^/]+/compare/(\w+)\.\.\.(\w+)", path):
+            base = self.merge_bases.get((match[1], match[2]), match[1])
+            return httpx.Response(
+                200, json={"merge_base_commit": {"sha": base}, "files": self.compare_files}
+            )
+        if match := re.fullmatch(r"/repos/[^/]+/[^/]+/git/trees/(\w+)", path):
+            files = self.commits.get(match[1])
+            if files is None:
+                return httpx.Response(404)
+            tree = [tree_entry(p, c) for p, c in files.items()]
+            return httpx.Response(200, json={"tree": tree, "truncated": self.tree_truncated})
+        if match := re.fullmatch(r"/repos/[^/]+/[^/]+/git/blobs/(\w+)", path):
+            for files in self.commits.values():
+                for content in files.values():
+                    data = content.encode() if isinstance(content, str) else content
+                    if isinstance(data, bytes) and git_blob_id(data) == match[1]:
+                        return httpx.Response(200, content=data)
+            return httpx.Response(404)
         return httpx.Response(404, json={"message": "Not Found"})
+
+    def add_pull(
+        self,
+        full_name: str,
+        number: int,
+        base: dict[str, Any],
+        head: dict[str, Any],
+        *,
+        title: str = "Add feature",
+    ) -> None:
+        """One open pull request whose commits contain exactly these files."""
+        self.commits |= {SHA_B: base, SHA_A: head}
+        self.pull_details[(full_name, number)] = {
+            **pull(number, title),
+            "changed_files": len({p for p in base | head if base.get(p) != head.get(p)}),
+            "additions": 1,
+            "deletions": 0,
+            "commits": 1,
+        }
 
     @staticmethod
     def _page(request: httpx.Request, items: list[Any], *, key: str | None) -> httpx.Response:

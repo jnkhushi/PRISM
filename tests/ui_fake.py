@@ -151,6 +151,19 @@ class FakePrismApi:
             "GET /api/repositories": repositories(),
             f"GET /api/repositories/{REPO_ID}/pulls": pulls(),
             f"GET /api/repositories/{REPO_ID}/pulls/42": pull_detail(),
+            "GET /api/audits": {"items": []},
+            "GET /api/workspaces": {
+                "items": [
+                    {
+                        "id": "w1",
+                        "login": "acme",
+                        "status": "PENDING",
+                        "daily_review_limit": 50,
+                        "reviews_used_today": 3,
+                        "retention_days": 90,
+                    }
+                ]
+            },
             "POST /api/auth/logout": httpx.Response(204),
         }
         self.requests: list[httpx.Request] = []
