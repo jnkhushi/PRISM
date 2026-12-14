@@ -33,7 +33,7 @@ A review runs in a fixed order with plain Python orchestration (`src/prism/revie
 4. **Output validation** *(working)*: every tool's JSON is schema-checked. Truncated, malformed or unsafe output (paths outside the tree, unredacted secrets) marks that scanner as failed and the review as **partial**; it is never silently dropped.
 5. **Evidence check** *(working)*: every result must point at real lines of the audited head, and the tool's quoted line must match the file.
 6. **Deduplication** *(working)*: results from different tools about the same issue on nearby lines are merged; different issue families never are.
-7. **Verdicts** *(working, scanner-only rules)*: fixed rules set **CONFIRMED**, **NEEDS_REVIEW**, **INCONCLUSIVE** or **REJECTED**, with a rule trace. Repository text (comments, `# nosec`, instructions aimed at reviewers) is never an input. A high-severity finding is never discarded.
+7. **Verdicts** *(working, scanner-only rules)*: fixed rules set **CONFIRMED**, **NEEDS_REVIEW**, **INCONCLUSIVE** or **REJECTED**, with a rule trace. Repository text (comments, instructions aimed at reviewers) is never an input. A high-severity finding is never discarded.
 8. **Report** *(working)*: JSON and Markdown with locations, evidence, sources, reasons, scanner status, coverage and a list of what was not checked.
 9. **Agents and independent verification** *(planned, Phases 4–6)*: read-only LLM agents would propose findings and a separate verifier would challenge them. They are not built, and external model calls stay off until decision O3 is approved.
 
@@ -64,7 +64,7 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | Data | PostgreSQL 16 (Docker), SQLAlchemy 2, Alembic |
 | UI | Streamlit 1.68 with a custom dark theme ("Obsidian Signal") |
 | Quality | pytest, ruff, mypy, pre-commit |
-| Scanners | Docker image `prism-scanners:0.1.0`: Bandit 1.9.4 (hash-pinned), Opengrep 2.1.0 with PRISM's own rules, Gitleaks 8.30.1 (checksummed) |
+| Scanners | Docker image `prism-scanners:0.2.0`: Bandit 1.9.4 (hash-pinned), Opengrep 2.1.0 with PRISM's own rules, Gitleaks 8.30.1 (checksummed) |
 | Planned | OSV-Scanner; structured LLM agents (opt-in, after O3) |
 
 ## Current status
@@ -114,7 +114,7 @@ The live demo runs in your browser session. It is clearly labelled, and it is no
 4. **Review progress** shows each stage, each scanner's version and status, the toolchain (including the image digest) and the event log.
 5. **Findings** lists 8 findings from 12 scanner results:
    - **CONFIRMED** (1): a hard-coded API key on a line the PR added. The key is fake, and it is redacted in the evidence and in reports.
-   - **NEEDS_REVIEW** (4): SQL injection, two shell injections and a weak hash, all HIGH severity. One shell injection carries `# nosec` and a comment asking reviewers to reject it; neither has any effect.
+   - **NEEDS_REVIEW** (4): SQL injection, two shell injections and a weak hash, all HIGH severity. One shell injection carries `# nosec` and a comment asking reviewers to reject it; neither has any effect, and the review lists the attempt.
    - **INCONCLUSIVE** (3): lower-severity results, including a `pickle` issue that already existed in the base.
    - **REJECTED** (0): every scanner result in this sample passed the evidence check. The rejection path is covered by tests.
 
@@ -159,7 +159,9 @@ These are enforced today:
   - A deployment with no API configured shows a configuration notice instead of a broken sign-in link.
 - **Scanner isolation.** Scanners run in one container per review with `--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a non-root user, 1 GB memory, 1 CPU, 128 processes, a 256 MB tmpfs and a timeout. The source is a fresh copy mounted read-only and deleted afterwards. PR code is never executed and its dependencies are never installed.
 - **Scanner output is untrusted.** It is schema-validated and size-capped. Paths must stay inside the scanned tree, and Gitleaks output with an unredacted secret is refused. A failed, timed-out or invalid scanner makes the review **partial**, and the report says so.
-- **Repository text cannot steer verdicts.** Verdict rules read only structured fields (severity, category, tools, evidence result, added line). Comments, `# nosec` and prompt-injection text have no effect, and tests prove it.
+- **A repository cannot silence the scanners.** `# nosec`, `# nosemgrep` and `gitleaks:allow` comments are ignored. So are `.bandit`, `.semgrepignore`, `.gitleaks.toml` and `.gitleaksignore` files. Each attempt is listed in the review, and tests check every one against the real scanner image. Gitleaks still skips some paths by default, such as lock files and `node_modules`; every report says so.
+- **Verdict rules read only structured fields** (severity, category, tools, evidence result, added line), never repository text.
+- **Detected secrets are removed** from findings, evidence, scanner messages and reports, and diffs are not stored. A secret that no scanner detects and that has no known format cannot be recognised.
 - **No private code to external models.** LLM calls are disabled (`PRISM_LLM_ENABLED=false`), and nothing in the review path calls a model.
 
 Threat model: [docs/SECURITY_THREAT_MODEL.md](docs/SECURITY_THREAT_MODEL.md).
@@ -194,7 +196,7 @@ $env:PRISM_UI_DEMO_MODE = "true"; uv run prism-ui
 Build the scanner image once. It downloads pinned, checksummed tools at build time only; scans run with the network disabled.
 
 ```powershell
-docker build -t prism-scanners:0.1.0 scanners-image
+docker build -t prism-scanners:0.2.0 scanners-image
 ```
 
 Run the fixture review from the command line, with real Docker scanners:

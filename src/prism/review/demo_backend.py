@@ -66,6 +66,8 @@ def _audit(audit_id: str, entry: dict[str, Any], *, detail: bool) -> dict[str, A
         out["scanners"] = [r.model_dump(mode="json") for r in result.scanner_runs]
         out["partial_reasons"] = list(result.partial_reasons)
         out["not_checked"] = list(result.not_checked)
+        # A demo session can outlive a hot reload and hold a result from the older class.
+        out["ignored_suppressions"] = list(getattr(result, "ignored_suppressions", ()))
     return out
 
 

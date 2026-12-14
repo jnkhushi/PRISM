@@ -31,11 +31,12 @@ from prism.review.models import (
     Severity,
     Toolchain,
 )
+from prism.review.redaction import bandit_secret_values
 from prism.review.source import FIXTURES_ROOT, Snapshot
 
 TOOLS = ("bandit", "opengrep", "gitleaks")
-DEFAULT_IMAGE = "prism-scanners:0.1.0"
-CONTAINER_SRC = "/src/"
+DEFAULT_IMAGE = "prism-scanners:0.2.0"
+CONTAINER_SRC = "/scan/src/"
 MAX_ENVELOPE_BYTES = 16 * 1024 * 1024
 MAX_FINDINGS_PER_TOOL = 500
 MAX_MESSAGE_CHARS = 500
@@ -156,6 +157,7 @@ BANDIT_CATEGORY = {
     **dict.fromkeys(("B303", "B304", "B305", "B324", "B413"), "CRYPTO_WEAKNESS"),
     **dict.fromkeys(("B105", "B106", "B107"), "SECRET_EXPOSURE"),
 }
+BANDIT_SECRET_MESSAGE = "Possible hard-coded password (value removed)."  # noqa: S105
 _BANDIT_SEVERITY = {
     "HIGH": Severity.HIGH,
     "MEDIUM": Severity.MEDIUM,
@@ -176,7 +178,7 @@ class UnsafeScannerOutput(ValueError):
 
 
 def container_path(path: str) -> str:
-    """Map a scanner's /src/... path to a repository path, refusing anything unsafe."""
+    """Map a scanner's /scan/src/... path to a repository path, refusing anything unsafe."""
     if not path.startswith(CONTAINER_SRC):
         raise UnsafeScannerOutput("path outside the scanned tree")
     rel = path[len(CONTAINER_SRC) :]
@@ -203,6 +205,8 @@ def parse_bandit(stdout: str) -> list[ScannerFinding]:
     data = _BanditOutput.model_validate_json(stdout)
     out = []
     for issue in data.results:
+        category = BANDIT_CATEGORY.get(issue.test_id, "OTHER_SECURITY")
+        is_secret = category == "SECRET_EXPOSURE"
         out.append(
             ScannerFinding(
                 tool="bandit",
@@ -210,12 +214,14 @@ def parse_bandit(stdout: str) -> list[ScannerFinding]:
                 severity=_BANDIT_SEVERITY[issue.issue_severity],
                 confidence=_BANDIT_CONFIDENCE[issue.issue_confidence],
                 cwe=f"CWE-{issue.issue_cwe.id}" if issue.issue_cwe else None,
-                category=BANDIT_CATEGORY.get(issue.test_id, "OTHER_SECURITY"),
+                category=category,
                 path=container_path(issue.filename),
                 start_line=issue.line_number,
                 end_line=max(issue.line_number, max(issue.line_range)),
-                message=_text(issue.issue_text),
+                # Bandit's secret messages repeat the password itself, so they are replaced.
+                message=BANDIT_SECRET_MESSAGE if is_secret else _text(issue.issue_text),
                 quoted=_bandit_quoted(issue.code, issue.line_number),
+                secret_values=bandit_secret_values(issue.issue_text) if is_secret else (),
             )
         )
     return out
@@ -403,7 +409,7 @@ class DockerScannerRunner:
             name,
             *DOCKER_FLAGS,
             "-v",
-            f"{src.resolve().as_posix()}:/src:ro",
+            f"{src.resolve().as_posix()}:{CONTAINER_SRC.rstrip('/')}:ro",
             self.image,
         ]
 

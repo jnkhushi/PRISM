@@ -73,6 +73,7 @@ def to_json(result: ReviewResult) -> dict[str, Any]:
             "within_limits": result.manifest.within_limits,
             "partial_reasons": list(result.partial_reasons),
             "not_checked": list(result.not_checked),
+            "ignored_suppressions": list(result.ignored_suppressions),
         },
         "toolchain": result.toolchain.model_dump(mode="json"),
         "scanners": [r.model_dump(mode="json") for r in result.scanner_runs],
@@ -132,6 +133,9 @@ def to_markdown(result: ReviewResult) -> str:
     if result.partial_reasons:
         out += ["", "**Incomplete coverage:**", ""]
         out += [f"- {_code_span(reason)}" for reason in result.partial_reasons]
+    if result.ignored_suppressions:
+        out += ["", "**Attempts to silence scanners (all ignored):**", ""]
+        out += [f"- {_code_span(notice)}" for notice in result.ignored_suppressions]
     out += ["", "## Findings", ""]
     if not result.findings:
         out.append("No findings were produced.")

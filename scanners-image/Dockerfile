@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # prism-scanners: pinned static analysers for PRISM (TECH_STACK D-07 to D-11).
 # Everything is fetched at build time and verified by hash; the container runs with the
-# network disabled. Build:  docker build -t prism-scanners:0.1.0 scanners-image
+# network disabled. Build:  docker build -t prism-scanners:0.2.0 scanners-image
 FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -24,8 +24,9 @@ RUN tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
     && rm /tmp/gitleaks.tar.gz \
     && chmod 0555 /usr/local/bin/opengrep /usr/local/bin/gitleaks
 
-# PRISM-owned rules (MIT) and the in-container runner.
+# PRISM-owned rules (MIT), tool configuration and the in-container runner.
 COPY rules/ /opt/prism/rules/
+COPY config/ /opt/prism/config/
 COPY run_scanners.py /opt/prism/run_scanners.py
 
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin scanner

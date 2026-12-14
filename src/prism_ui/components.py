@@ -323,7 +323,7 @@ WORKFLOW: tuple[tuple[str, str], ...] = (
         "Reported locations must match real lines. Duplicates merge; failed checks are counted. "
         "An independent verifier agent is planned, not built.",
     ),
-    ("Verdict", "Fixed rules set each status. Comments in the code cannot change it."),
+    ("Verdict", "Fixed rules set each status. Comments that try to silence a scanner are ignored."),
 )
 
 

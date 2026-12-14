@@ -172,6 +172,9 @@ def test_full_review_flow(
     assert stages[0] == ("INTAKE", "STARTED") and stages[-1] == ("REPORTING", "DONE")
     assert audit["counts"]["VERIFIED"] == 1
     assert audit["not_checked"]
+    assert audit["ignored_suppressions"] == [
+        "refunds/service.py:23: nosec comment (added or changed by this pull request)"
+    ]
 
     findings = client.get(f"/api/audits/{audit_id}/findings").json()["items"]
     assert len(findings) == sum(audit["counts"].values())
@@ -187,6 +190,10 @@ def test_full_review_flow(
     assert markdown.headers["x-content-type-options"] == "nosniff"
     assert "Fixture review" in markdown.text
     assert "Zq7Lp2Vx9KtR4mWc8YhB3nJd6FsG1aQe" not in markdown.text + report.text
+
+    # Source code is not kept: the stored manifest has the file list but no diffs.
+    stored = db.scalars(select(Report)).one().manifest
+    assert stored["files"] and all(f["diff"] == "" for f in stored["files"])
 
     # Finished: a new request starts a new review instead of returning the old one.
     status, again = _start(client)

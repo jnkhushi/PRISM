@@ -327,6 +327,13 @@ def _provenance(audit: AuditOut) -> None:
             ("Review started", _when(audit.created_at)),
             ("Review finished", _when(audit.finished_at)),
         )
+    if audit.ignored_suppressions:
+        ui.section(
+            "Attempts to silence scanners",
+            "Found in the code and ignored. The scanners checked these places anyway.",
+        )
+        for item in audit.ignored_suppressions:
+            st.text(f"• {item}")
     if audit.not_checked:
         ui.section("Not checked", "Limits of this review, stated so nothing is assumed.")
         for item in audit.not_checked:

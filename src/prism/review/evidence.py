@@ -2,26 +2,19 @@
 
 Checks, in order: the file exists in the head snapshot; the line range is inside the file;
 and, when the scanner quoted the line it flagged, that quote matches the head content
-(a stale or mislocated report fails here). Evidence shown to people has secrets redacted.
+(a stale or mislocated report fails here). Evidence lines pass through the review's Redactor.
 """
 
-import re
-
 from prism.review.models import EvidenceResult, ScannerFinding
+from prism.review.redaction import Redactor
 from prism.review.source import Snapshot
 
 CONTEXT_LINES = 2
 MAX_EVIDENCE_LINES = 40
-_QUOTED_STRING = re.compile(r"""(['"])(?:(?!\1).)*\1""")
 
 
 def _squash(text: str) -> str:
     return "".join(text.split())
-
-
-def redact_line(text: str) -> str:
-    """Replace string literals on a line that holds a secret with a fixed marker."""
-    return _QUOTED_STRING.sub('"«redacted»"', text)
 
 
 def check(
@@ -30,7 +23,8 @@ def check(
     end_line: int,
     head: Snapshot,
     quotes: list[ScannerFinding] | None = None,
-    secret_lines: frozenset[int] = frozenset(),
+    *,
+    redactor: Redactor,
 ) -> EvidenceResult:
     """Validate a location against the head snapshot and collect its evidence lines."""
 
@@ -52,8 +46,5 @@ def check(
             return fail(f"QUOTE_MISMATCH:{source.tool}")
     first = max(1, start_line - CONTEXT_LINES)
     last = min(len(lines), end_line + CONTEXT_LINES, first + MAX_EVIDENCE_LINES - 1)
-    shown = tuple(
-        (n, redact_line(lines[n - 1]) if n in secret_lines else lines[n - 1])
-        for n in range(first, last + 1)
-    )
+    shown = tuple((n, redactor.line(path, n, lines[n - 1])) for n in range(first, last + 1))
     return EvidenceResult(valid=True, start_line=start_line, end_line=end_line, lines=shown)

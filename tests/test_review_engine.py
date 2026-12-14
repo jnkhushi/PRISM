@@ -14,6 +14,7 @@ import pytest
 
 from prism.review import evidence, report
 from prism.review.dedupe import deduplicate
+from prism.review.manifest import build_manifest
 from prism.review.models import (
     Confidence,
     PullRequestRef,
@@ -26,6 +27,7 @@ from prism.review.models import (
     VerificationStatus,
 )
 from prism.review.pipeline import run_review
+from prism.review.redaction import Redactor
 from prism.review.scanners import (
     DEFAULT_IMAGE,
     DOCKER_FLAGS,
@@ -62,6 +64,9 @@ def _snapshot(files: dict[str, str]) -> Snapshot:
     return Snapshot(files=files, skipped={})
 
 
+NO_SECRETS = Redactor([], _snapshot({}))
+
+
 def _source(head_files: dict[str, str] | None = None) -> ReviewSource:
     base = _snapshot({"app.py": "import subprocess"})
     head = _snapshot(head_files if head_files is not None else {"app.py": APP})
@@ -89,7 +94,7 @@ def bandit_issue(test_id: str, line: int, code: str, severity: str = "HIGH") -> 
         "test_id": test_id,
         "issue_severity": severity,
         "issue_confidence": "HIGH",
-        "filename": "/src/app.py",
+        "filename": "/scan/src/app.py",
         "line_number": line,
         "line_range": [line],
         "issue_text": f"{test_id} issue",
@@ -101,7 +106,7 @@ def bandit_issue(test_id: str, line: int, code: str, severity: str = "HIGH") -> 
 def og_result(rule: str, line: int, text: str, severity: str = "ERROR") -> dict[str, Any]:
     return {
         "check_id": f"opt.prism.rules.{rule}",
-        "path": "/src/app.py",
+        "path": "/scan/src/app.py",
         "start": {"line": line},
         "end": {"line": line},
         "extra": {
@@ -113,7 +118,7 @@ def og_result(rule: str, line: int, text: str, severity: str = "ERROR") -> dict[
     }
 
 
-def leak(line: int, secret: str = "REDACTED", file: str = "/src/app.py") -> dict[str, Any]:  # noqa: S107
+def leak(line: int, secret: str = "REDACTED", file: str = "/scan/src/app.py") -> dict[str, Any]:  # noqa: S107
     return {
         "RuleID": "generic-api-key",
         "Description": "Generic API Key",
@@ -174,7 +179,15 @@ def all_ok(
 
 
 @pytest.mark.parametrize(
-    "path", ["/etc/passwd", "/src/../etc/passwd", "/src/", "/src/a//b.py", "/src/a\\b.py"]
+    "path",
+    [
+        "/etc/passwd",
+        "/scan/.gitleaksignore",
+        "/scan/src/../etc/passwd",
+        "/scan/src/",
+        "/scan/src/a//b.py",
+        "/scan/src/a\\b.py",
+    ],
 )
 def test_unsafe_scanner_paths_are_refused(path: str) -> None:
     with pytest.raises(UnsafeScannerOutput):
@@ -182,7 +195,7 @@ def test_unsafe_scanner_paths_are_refused(path: str) -> None:
 
 
 def test_container_paths_map_to_repository_paths() -> None:
-    assert container_path("/src/pkg/app.py") == "pkg/app.py"
+    assert container_path("/scan/src/pkg/app.py") == "pkg/app.py"
 
 
 def test_unredacted_gitleaks_secret_is_refused() -> None:
@@ -295,7 +308,7 @@ def test_zero_findings_is_never_called_secure() -> None:
     ],
 )
 def test_evidence_errors(path: str, start: int, end: int, error: str) -> None:
-    result = evidence.check(path, start, end, _source().head)
+    result = evidence.check(path, start, end, _source().head, redactor=NO_SECRETS)
     assert not result.valid and result.error == error and result.lines == ()
 
 
@@ -314,19 +327,22 @@ def test_quote_mismatch_is_detected_and_whitespace_is_ignored() -> None:
         message="m",
         quoted="subprocess.call(cmd,   shell=True)  # nosec",
     )
-    assert evidence.check("app.py", 5, 5, head, [finding]).valid
+    assert evidence.check("app.py", 5, 5, head, [finding], redactor=NO_SECRETS).valid
     wrong = finding.model_copy(update={"quoted": "os.system(cmd)"})
-    assert evidence.check("app.py", 5, 5, head, [wrong]).error == "QUOTE_MISMATCH:bandit"
+    mismatch = evidence.check("app.py", 5, 5, head, [wrong], redactor=NO_SECRETS)
+    assert mismatch.error == "QUOTE_MISMATCH:bandit"
 
 
 def test_evidence_lines_come_from_the_audited_head_with_context() -> None:
-    result = evidence.check("app.py", 5, 5, _source().head)
+    result = evidence.check("app.py", 5, 5, _source().head, redactor=NO_SECRETS)
     assert [n for n, _ in result.lines] == [3, 4, 5, 6, 7]
     assert dict(result.lines)[5] == APP.split("\n")[4]
 
 
 def test_secret_lines_are_redacted_in_evidence() -> None:
-    result = evidence.check("app.py", 10, 10, _source().head, secret_lines=frozenset({10}))
+    head = _source().head
+    redactor = Redactor(parse_gitleaks(json.dumps([leak(10)])), head)
+    result = evidence.check("app.py", 10, 10, head, redactor=redactor)
     text = dict(result.lines)[10]
     assert "abcdefghijklmnopqrstuvwxyz123456" not in text
     assert "«redacted»" in text
@@ -394,11 +410,70 @@ def test_different_families_on_nearby_lines_stay_separate() -> None:
     )
     sql = base.model_copy(update={"rule_id": "B608", "cwe": "CWE-89", "category": "INJECTION_SQL"})
     other_file = base.model_copy(update={"path": "other.py"})
-    assert len(deduplicate([base, sql], head)) == 2
-    assert (
-        len(deduplicate([base, other_file], replace(head, files={**head.files, "other.py": APP})))
-        == 2
-    )
+    assert len(deduplicate([base, sql], head, {}, NO_SECRETS)) == 2
+    both = replace(head, files={**head.files, "other.py": APP})
+    assert len(deduplicate([base, other_file], both, {}, NO_SECRETS)) == 2
+
+
+def _item(line: int, tool: str = "gitleaks", **changes: Any) -> ScannerFinding:
+    values: dict[str, Any] = {
+        "tool": tool,
+        "rule_id": "r",
+        "severity": Severity.HIGH,
+        "confidence": Confidence.HIGH,
+        "cwe": "CWE-798",
+        "category": "SECRET_EXPOSURE",
+        "path": "app.py",
+        "start_line": line,
+        "end_line": line,
+        "message": "m",
+    }
+    return ScannerFinding(**{**values, **changes})
+
+
+def test_old_and_new_results_nearby_stay_separate() -> None:
+    shell = {"cwe": "CWE-78", "category": "INJECTION_COMMAND"}
+    items = [_item(5, **shell), _item(7, **shell)]
+    head = _source().head
+    old, new = deduplicate(items, head, {"app.py": frozenset({7})}, NO_SECRETS)
+    assert (old.introduced, new.introduced) == (False, True)
+    assert len(deduplicate(items, head, {}, NO_SECRETS)) == 1  # same origin: one issue
+
+
+def test_neighbouring_secrets_are_separate_but_one_secret_from_two_tools_is_not() -> None:
+    head = _source().head
+    assert len(deduplicate([_item(5), _item(6)], head, {}, NO_SECRETS)) == 2
+    (one,) = deduplicate([_item(5), _item(5, "bandit", cwe="CWE-259")], head, {}, NO_SECRETS)
+    assert {m.tool for m in one.members} == {"bandit", "gitleaks"}
+
+
+def test_identical_code_in_two_places_is_two_findings() -> None:
+    head = _snapshot({"app.py": "\n".join(["run(x)", *[""] * 20, "run(x)"])})
+    first, second = deduplicate([_item(1), _item(22)], head, {}, NO_SECRETS)
+    assert (first.end_line, second.start_line) == (1, 22)
+
+
+def test_confirmed_needs_gitleaks_own_match_on_an_added_line() -> None:
+    """A new Bandit result overlapping an old Gitleaks match does not confirm it."""
+    base = _snapshot({"app.py": APP.replace("import subprocess", "import os")})
+    source = replace(_source(), base=base)
+    issue = {**bandit_issue("B105", 1, "import subprocess"), "line_range": [1, 10]}
+    issue["issue_cwe"] = {"id": 259}
+    raws = all_ok(bandit=_bandit(issue), gitleaks=json.dumps([leak(10)]))
+    (finding,) = run_review(source, FakeRunner(raws)).findings
+    assert finding.introduced and len(finding.sources) == 2
+    assert finding.status is VerificationStatus.NEEDS_HUMAN_REVIEW
+
+
+# --- Diff parsing --------------------------------------------------------------------------
+
+
+def test_added_and_removed_lines_that_look_like_diff_headers_are_counted() -> None:
+    base = _snapshot({"a.py": "keep\n-- old\nend"})
+    head = _snapshot({"a.py": "keep\n++ new\nalso new\nend"})
+    (changed,) = build_manifest(base, head).files
+    assert changed.added_lines == (2, 3)
+    assert (changed.additions, changed.deletions) == (2, 1)
 
 
 # --- Verdicts ------------------------------------------------------------------------------
@@ -411,7 +486,7 @@ def _verdict(**changes: Any) -> VerdictInput:
         "tools": frozenset({"bandit"}),
         "evidence_valid": True,
         "evidence_error": None,
-        "introduced": True,
+        "secret_on_added_line": True,
     }
     values.update(changes)
     return VerdictInput(**values)
@@ -450,7 +525,7 @@ def _verdict(**changes: Any) -> VerdictInput:
                 "category": "SECRET_EXPOSURE",
                 "tools": frozenset({"gitleaks"}),
                 "severity": Severity.HIGH,
-                "introduced": False,
+                "secret_on_added_line": False,
             },
             VerificationStatus.NEEDS_HUMAN_REVIEW,
             StatusReason.VERIFIER_NOT_RUN,
@@ -580,7 +655,7 @@ def test_docker_command_isolates_the_scanners(tmp_path: Path) -> None:
         "--pids-limit 128",
     ):
         assert flag in joined
-    assert command[command.index("-v") + 1].endswith(":/src:ro")
+    assert command[command.index("-v") + 1].endswith(":/scan/src:ro")
 
 
 def test_docker_unavailable_is_partial_not_a_crash(tmp_path: Path) -> None:

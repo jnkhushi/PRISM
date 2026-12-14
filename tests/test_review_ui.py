@@ -247,6 +247,7 @@ def _audit(status: str, **extra: Any) -> dict[str, Any]:
         "counts": {},
         "partial_reasons": [],
         "not_checked": [],
+        "ignored_suppressions": [],
     }
     body.update(extra)
     return body
@@ -315,6 +316,14 @@ def test_partial_review_states_its_gaps(api: FakePrismApi) -> None:
     assert "Done with gaps</span>" in html
     assert "• bandit: TIMED_OUT (tool timed out)" in [t.value for t in at.text]
     assert list(at.dataframe[0].value["Status"]) == ["TIMED_OUT"]
+
+
+def test_attempts_to_silence_scanners_are_shown_as_plain_text(api: FakePrismApi) -> None:
+    notice = "<b>x</b>.py:1: nosec comment"
+    at = _review_page(api, _audit("COMPLETED", ignored_suppressions=[notice]))
+    assert "Attempts to silence scanners" in _html(at)
+    assert f"• {notice}" in [t.value for t in at.text]
+    assert "<b>x</b>" not in _html(at)
 
 
 def test_failed_review_shows_reason_and_no_results(api: FakePrismApi) -> None:

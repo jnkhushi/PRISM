@@ -3,7 +3,7 @@
 Derived from AGENT_ARCHITECTURE §8.4 with the verifier agent marked "not run" (agents wait on
 O3). The rules read only structured fields: severity, category, tools, evidence result and
 whether the PR added the line. Repository text (comments, ``# nosec``, strings) is never an
-input, so it cannot change a status.
+input here. Keeping it from hiding a result *before* this point is the scanner image's job.
 
     evidence invalid             -> REJECTED (EVIDENCE_MISMATCH)
                                     but HIGH+ -> NEEDS_HUMAN_REVIEW (SCANNER_HIGH_OVERRIDE)
@@ -24,7 +24,8 @@ class VerdictInput:
     tools: frozenset[str]
     evidence_valid: bool
     evidence_error: str | None
-    introduced: bool
+    # Gitleaks' own match is on a line the PR added. Another result nearby is not enough.
+    secret_on_added_line: bool
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,8 @@ def decide(item: VerdictInput) -> Verdict:
             (gate, "verdict:REJECTED"),
         )
     trace = ["evidence_gate:pass"]
-    if item.category == "SECRET_EXPOSURE" and "gitleaks" in item.tools and item.introduced:
+    secret = item.category == "SECRET_EXPOSURE" and "gitleaks" in item.tools
+    if secret and item.secret_on_added_line:
         trace += ["secret_matched_on_added_line", "verdict:VERIFIED"]
         return Verdict(
             VerificationStatus.VERIFIED, StatusReason.DETERMINISTIC_SECRET_MATCH, tuple(trace)

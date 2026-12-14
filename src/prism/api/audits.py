@@ -111,6 +111,7 @@ def _audit_out(db: Session, audit: Audit, *, detail: bool) -> AuditOut:
         coverage = report.report_json.get("coverage", {})
         out.partial_reasons = list(coverage.get("partial_reasons", []))
         out.not_checked = list(coverage.get("not_checked", []))
+        out.ignored_suppressions = list(coverage.get("ignored_suppressions", []))
     return out
 
 

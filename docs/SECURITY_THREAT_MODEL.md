@@ -116,7 +116,9 @@ Built and tested (see `docs/CURRENT_STATUS.md`):
 
 - **TH-11, TH-13:** scanners run in an isolated container (no network, read-only root and source, all capabilities dropped, no-new-privileges, non-root, memory, CPU, process and time limits). PR code is never imported or run, and no dependencies are installed.
 - **TH-12:** fixture trees refuse symlinks and files outside the tree; binary and oversized files are skipped with a reason. The tarball extractor is not built (GitHub fetch is blocked on the App).
-- **TH-01, TH-02:** verdict rules read only structured fields. `# nosec` (Bandit runs with `--ignore-nosec`) and instructions to reviewers have no effect; HIGH+ findings are never dropped; claims must match the audited lines. Tests cover all of this.
+- **TH-01 (scanner suppression, 2026-12-14):** inline opt-out comments and scanner configuration files in the repository are ignored by all three tools and listed in the review (`prism/review/suppression.py`). One Opengrep option used for this is internal, so it must be re-tested on every upgrade. Residual: Gitleaks' built-in path allowlist (lock files, `node_modules`) still applies and is disclosed.
+- **A5, secrets in customer code (2026-12-14):** detected secrets are masked in evidence, messages, errors, fingerprints and reports (`prism/review/redaction.py`); diffs are not stored. Residual: undetected secrets in unknown formats.
+- **TH-01, TH-02:** verdict rules read only structured fields, so instructions to reviewers have no effect; HIGH+ findings are never dropped; claims must match the audited lines. Tests cover all of this.
 - **TH-16:** reviews are scoped to the requester; any other user gets 404.
 - **TH-18:** starting a review needs the CSRF token.
 - **TH-26:** scanner image pinned by base digest, wheel hashes and binary checksums.

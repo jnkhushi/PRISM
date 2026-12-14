@@ -73,7 +73,7 @@ def load_tree(root: Path) -> Snapshot:
         if not item.resolve().is_relative_to(root):
             skipped[rel] = "OUTSIDE_TREE"
             continue
-        if "__pycache__" in item.parts:
+        if item.suffix == ".pyc":  # local build output; other files there are read normally
             continue
         if len(files) >= MAX_FILES:
             raise SourceError(f"more than {MAX_FILES} files")

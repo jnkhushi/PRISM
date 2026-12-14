@@ -1,9 +1,14 @@
-"""Runs PRISM's pinned scanners on /src and prints one JSON envelope on stdout.
+"""Runs PRISM's pinned scanners on /scan/src and prints one JSON envelope on stdout.
 
 This file runs inside the prism-scanners container only (network disabled, read-only root,
-/src mounted read-only, non-root user). It never imports or executes code from /src: every
+source mounted read-only, non-root user). It never imports or executes that source: every
 tool here is a static analyser. Raw tool output is passed through unparsed; the worker
 validates it (prism.review.scanners) before anything uses it.
+
+Nothing inside the reviewed repository may turn a scanner off. Inline comments, ignore files
+and tool configuration found there are all disabled below; ``prism.review.suppression``
+reports them instead. ``tests/test_scanner_suppression.py`` checks each one against the real
+image, so run it whenever a tool version changes.
 """
 
 import json
@@ -12,15 +17,32 @@ import sys
 import time
 from pathlib import Path
 
-SRC = "/src"
+# Gitleaks always loads a .gitleaksignore from the folder it scans, whatever flags it is given.
+# The source therefore sits one level below Gitleaks' target, where that file has no effect.
+SCAN_ROOT = "/scan"
+SRC = f"{SCAN_ROOT}/src"
 RULES = "/opt/prism/rules"
+CONFIG = "/opt/prism/config"
 SCRATCH = Path("/tmp")  # noqa: S108 - a private tmpfs, the only writable place
 PER_TOOL_TIMEOUT_SECONDS = 60
 MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 
 COMMANDS: dict[str, list[str]] = {
-    # --ignore-nosec: repository comments must never suppress a finding.
-    "bandit": ["bandit", "-r", SRC, "-f", "json", "--ignore-nosec", "-q"],
+    # --ignore-nosec: ignore "# nosec". --ini: do not load the repository's .bandit file.
+    # --exclude: replace the default list, which skips folders such as .eggs and .tox.
+    "bandit": [
+        "bandit",
+        "-r",
+        SRC,
+        "-f",
+        "json",
+        "--ignore-nosec",
+        "--ini",
+        f"{CONFIG}/bandit.ini",
+        "--exclude",
+        "/prism-excludes-nothing",
+        "-q",
+    ],
     "opengrep": [
         "opengrep",
         "scan",
@@ -28,13 +50,24 @@ COMMANDS: dict[str, list[str]] = {
         RULES,
         "--json",
         "--no-git-ignore",
+        # Ignore "nosem", "nosemgrep" and "noopengrep" comments.
+        "--disable-nosem",
+        # Ignore .semgrepignore files and the defaults that skip tests/ and vendor/. An
+        # internal option, safe to use only because the Opengrep version is pinned.
+        "--x-ignore-semgrepignore-files",
         SRC,
     ],
     # --redact: secret values never leave the container.
     "gitleaks": [
         "gitleaks",
         "dir",
-        SRC,
+        SCAN_ROOT,
+        # PRISM's config, not the repository's .gitleaks.toml.
+        "--config",
+        f"{CONFIG}/gitleaks.toml",
+        "--gitleaks-ignore-path",
+        CONFIG,
+        "--ignore-gitleaks-allow",
         "--report-format",
         "json",
         "--report-path",

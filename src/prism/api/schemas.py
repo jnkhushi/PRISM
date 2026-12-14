@@ -190,6 +190,7 @@ class AuditOut(BaseModel):
     counts: dict[str, int] = {}
     partial_reasons: list[str] = []
     not_checked: list[str] = []
+    ignored_suppressions: list[str] = []
 
 
 class AuditsResponse(BaseModel):

@@ -143,6 +143,8 @@ class ScannerFinding(_Frozen):
     end_line: int
     message: str
     quoted: str | None = None  # the tool's own copy of the flagged line, when it gives one
+    # Values the tool revealed, used only to redact them. Never dumped, printed or stored.
+    secret_values: tuple[str, ...] = Field(default=(), exclude=True, repr=False)
 
 
 class ScannerRun(_Frozen):
@@ -175,7 +177,7 @@ class Finding(_Frozen):
     path: str
     start_line: int
     end_line: int
-    introduced: bool  # True when the location touches a line the PR added
+    introduced: bool  # True when a scanner result in this finding touches a line the PR added
     sources: tuple[str, ...]  # "tool:rule_id"
     messages: tuple[str, ...]  # scanner messages (tool text, not repository text)
     evidence: EvidenceResult
@@ -210,4 +212,6 @@ class ReviewResult(_Frozen):
     is_partial: bool
     partial_reasons: tuple[str, ...]
     not_checked: tuple[str, ...]
+    # Attempts in the repository to silence a scanner. All were ignored; listed for people.
+    ignored_suppressions: tuple[str, ...] = ()
     engine_version: str

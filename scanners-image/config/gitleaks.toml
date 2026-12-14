@@ -1,0 +1,6 @@
+# PRISM's Gitleaks configuration: the built-in rules, unchanged. Passing it explicitly stops
+# Gitleaks from loading a .gitleaks.toml out of the repository being reviewed.
+title = "PRISM"
+
+[extend]
+useDefault = true

@@ -37,10 +37,11 @@ involved anywhere (O3 is still pending).
 
 `--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001
 --memory 1g --memory-swap 1g --cpus 1 --pids-limit 128 --tmpfs /tmp:rw,nosuid,nodev,size=256m`,
-with the workspace mounted at `/src:ro`. The worker kills the container on timeout and deletes
+with the workspace mounted at `/scan/src:ro` (one level below Gitleaks' target, because Gitleaks
+always obeys a `.gitleaksignore` in the folder it scans). The worker kills the container on timeout and deletes
 the workspace afterwards. Each tool also has a 60-second timeout inside the container.
 
-Image `prism-scanners:0.1.0`:
+Image `prism-scanners:0.2.0`:
 
 | Component | Version | Pinning |
 |---|---|---|
@@ -78,11 +79,13 @@ Anyone else's review returns 404, the same as a review that does not exist.
 The suite covers scanner parsing and validation, malformed and truncated output, unredacted
 secrets, unsafe paths, timeouts and failures (partial reviews), evidence errors (missing file,
 out-of-range and wrong lines, quote mismatch), deduplication, high-severity preservation,
-verdict rules and their determinism, prompt-injection text and `# nosec` having no effect,
+verdict rules and their determinism, prompt-injection text having no effect on verdicts,
 replay refusal, report escaping, API authorisation (401, CSRF, 404 for other users,
 idempotency), worker leases and retries, and the UI over both the API and the demo backend.
-One test runs the real Docker image and checks it agrees with the recording; it is skipped
-where the image is not built.
+`tests/test_scanner_suppression.py` runs the real Docker image on hostile repositories: every
+known way to silence a scanner, folders the tools skip by default, and planted secrets that must
+reach no output. Another test checks the image agrees with the recording. These are skipped where
+the image is not built, so **run them after any scanner version change**.
 
 PRISM publishes no accuracy, precision or recall figures. None have been measured.
 

@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     # (decision D1, for machines without Docker). Workspaces hold a read-only copy of the head
     # tree for one scan and are deleted afterwards.
     scanner_mode: Literal["docker", "recorded"] = "docker"
-    scanner_image: str = "prism-scanners:0.1.0"
+    scanner_image: str = "prism-scanners:0.2.0"
     scanner_timeout_seconds: int = Field(default=300, gt=0, le=1800)
     workspace_dir: Path = Path(tempfile.gettempdir()) / "prism-workspaces"
     worker_poll_seconds: float = Field(default=2.0, gt=0)

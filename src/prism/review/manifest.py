@@ -16,13 +16,18 @@ MAX_CHANGED_LINES = 3000
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
+def _body(diff_lines: list[str]) -> list[str]:
+    """The diff without its file header. Only the header may be skipped by its ``---``/``+++``
+    prefix: inside a hunk, ``+++ x`` is an added line that starts with ``++``."""
+    first = next((i for i, line in enumerate(diff_lines) if _HUNK.match(line)), len(diff_lines))
+    return diff_lines[first:]
+
+
 def added_lines_from_diff(diff_lines: list[str]) -> tuple[int, ...]:
     """Head line numbers that the unified diff adds."""
     added: list[int] = []
     head_line = 0
-    for line in diff_lines:
-        if line.startswith(("---", "+++")):
-            continue
+    for line in _body(diff_lines):
         match = _HUNK.match(line)
         if match:
             head_line = int(match.group(1))
@@ -54,7 +59,7 @@ def build_manifest(base: Snapshot, head: Snapshot) -> Manifest:
         status = "added" if before is None else "removed" if after is None else "modified"
         diff = _diff(path, before, after)
         added = added_lines_from_diff(diff)
-        removed = sum(1 for d in diff if d.startswith("-") and not d.startswith("---"))
+        removed = sum(1 for d in _body(diff) if d.startswith("-"))
         files.append(
             ChangedFile(
                 path=path,

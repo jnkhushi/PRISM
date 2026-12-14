@@ -4,7 +4,7 @@ The static analysers PRISM runs on a pull request, in one container with the net
 disabled (TECH_STACK D-07 to D-11, decision D2).
 
 ```powershell
-docker build -t prism-scanners:0.1.0 scanners-image
+docker build -t prism-scanners:0.2.0 scanners-image
 ```
 
 Downloads happen only at build time, and each one is verified:
@@ -32,8 +32,12 @@ and no third-party rule packs are included** (decision O2).
 
 ## Runtime contract
 
-`run_scanners.py` (standard library only) runs Bandit (with `--ignore-nosec`, so comments in
-the code cannot hide a result), Opengrep and Gitleaks (`--redact`) on `/src`, each with a
+Nothing in the reviewed repository can switch a scanner off: opt-out comments, ignore files and
+tool configuration found there are all disabled, and `config/` supplies PRISM's own. After any
+tool upgrade, run `tests/test_scanner_suppression.py`.
+
+`run_scanners.py` (standard library only) runs Bandit, Opengrep and Gitleaks (`--redact`) on
+`/scan/src`, each with a
 60-second timeout and a 4 MB output cap. It prints one JSON envelope:
 
 ```json
@@ -43,4 +47,4 @@ the code cannot hide a result), Opengrep and Gitleaks (`--redact`) on `/src`, ea
 
 PRISM treats the envelope as untrusted and validates it in `src/prism/review/scanners.py`.
 The container must be started with the flags in `DOCKER_FLAGS` there (network off, read-only,
-no capabilities, non-root, resource limits) and the source mounted read-only at `/src`.
+no capabilities, non-root, resource limits) and the source mounted read-only at `/scan/src`.

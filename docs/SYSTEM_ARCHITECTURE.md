@@ -250,6 +250,8 @@ Limitations, stated honestly: dynamic dispatch, monkey-patching, dependency inje
 
 Two-stage: exact fingerprint, then overlap clustering.
 
+> **Implementation note (2026-12-14).** The engine clusters by overlap and proximity only. Identical fingerprints do not merge, because the same code in two places is two findings. Results merely near each other merge only when the PR added both or neither, and never for secrets.
+
 - **Normalisation** — every source (scanner or agent) becomes a `CandidateFinding` with: `cwe` (mapped from Bandit test ID / Opengrep rule metadata / agent output), `category`, `path`, `start_line`, `end_line`, `sink_symbol` (e.g. `subprocess.run`, `cursor.execute`, if known).
 - **Fingerprint** = `sha256(cwe_family | path | sink_symbol | normalised_code_of_primary_line)`. `normalised_code` strips whitespace and comments, so the fingerprint survives line shifts. Identical fingerprints merge directly.
 - **Clustering** — remaining candidates in the same file merge if they (a) share a CWE family (a small hand-maintained map, e.g. CWE-78/77 → "command injection") **and** (b) their line ranges overlap or are within 3 lines **and** (c) share the sink symbol when both have one.
