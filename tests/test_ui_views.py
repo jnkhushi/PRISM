@@ -291,3 +291,28 @@ def test_failed_sign_out_is_reported(fake: FakePrismApi) -> None:
     at = _run()
     next(b for b in at.button if b.label == "Sign out").click().run()
     assert "CSRF check failed" in _html(at)
+
+
+# --- Rows and filters --------------------------------------------------------------------------
+
+
+def test_repository_row_opens_its_pull_requests(fake: FakePrismApi) -> None:
+    at = _run()
+    next(b for b in at.button if b.label == "Open repository 1").click().run()
+    assert at.query_params["repo"] == REPO_ID
+    assert "Open pull requests" in _html(at)
+
+
+def test_pull_request_search_filters_rows_only(fake: FakePrismApi) -> None:
+    at = _run(repo=REPO_ID)
+    assert HOSTILE_TITLE in _texts(at)
+    at.text_input[0].set_value("no such title").run()
+    assert HOSTILE_TITLE not in _texts(at)
+    assert "No matches" in _html(at)
+    assert list(at.dataframe[0].value["#"]) == [42, 43]  # the full table is unchanged
+
+
+def test_open_row_buttons_are_named_by_number_only(fake: FakePrismApi) -> None:
+    """Button labels render Markdown, so a row's button never carries repository text."""
+    labels = [b.label for b in _run(repo=REPO_ID).button if b.label.startswith("Open ")]
+    assert labels == ["Open pull request 1", "Open pull request 2"]

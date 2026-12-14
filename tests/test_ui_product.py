@@ -18,7 +18,9 @@ from prism.api.schemas import (
     PullsResponse,
     RepositoriesResponse,
 )
+from prism.review.pipeline import TITLES
 from prism_ui import components, demo
+from prism_ui.guidance import GUIDANCE, category_label
 from prism_ui.settings import UISettings, config_problem, get_ui_settings
 from prism_ui.verdicts import DISPLAY_ORDER, VERDICTS, present
 
@@ -229,6 +231,16 @@ def test_nav_is_shown_when_signed_in(fake: FakePrismApi) -> None:
         "Evaluation",
     ):
         assert label in labels
+
+
+def test_guidance_covers_every_category_the_engine_titles() -> None:
+    assert set(GUIDANCE) == set(TITLES)
+    assert category_label("<script>") == "Other"  # unknown engine text is never echoed
+
+
+def test_unknown_severity_lights_no_bar_and_is_escaped() -> None:
+    html = components.severity_html("<b>odd</b>")
+    assert "is-on" not in html and "<b>" not in html
 
 
 @pytest.mark.parametrize("view", ["dashboard", "review", "findings", "export"])

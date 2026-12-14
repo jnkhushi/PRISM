@@ -1,13 +1,17 @@
-"""The Phase 1 views: sign-in, repositories, open pull requests, pull request detail.
+"""Shell and GitHub views: sign-in, navigation, repositories, pull requests, evaluation.
 
 Views fetch from the API and display. They make no access decisions (the API does) and compute
 nothing beyond simple display counts. Navigation state lives in the URL (``?repo=&pr=``) so
 views can be bookmarked and the browser's back button works.
+
+Lists show repository text in plain-text elements, with ``ui.open_row`` covering each row. The
+same data is available as a sortable table under "Table view".
 """
 
 import uuid
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import streamlit as st
@@ -19,6 +23,7 @@ from prism_ui import session, theme
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.settings import config_problem, get_ui_settings
 
+SearchLabel = Literal["Search repositories", "Search title, author or branch"]
 MAX_PR_NUMBER = 2**31 - 1
 GITHUB_WEB = "https://github.com/"
 
@@ -71,8 +76,13 @@ def run() -> None:
         if me is None:
             landing()
             return
-        header(client, me)
-        nav()
+        with st.container(key="prism-rail"):
+            ui.brand()
+            nav()
+            sign_out_error = account(client, me)
+        if sign_out_error is not None:
+            show_api_error(sign_out_error)
+            return
         route(client, me)
 
 
@@ -140,29 +150,15 @@ def bad_link() -> None:
 
 def landing() -> None:
     ui.topbar()
-    ui.hero()
     demo_mode = get_ui_settings().demo_mode
-    error = None if demo_mode else st.query_params.get("login_error")
-    if error:
-        ui.notice(
-            "Sign-in did not complete",
-            LOGIN_ERRORS.get(error, "Something went wrong during sign-in. Please try again."),
-            "warn",
-        )
-    if demo_mode:
-        if st.button("Start review: explore the demo", type="primary"):
-            session.enter_demo()
-            st.rerun()
-        st.caption(
-            "Demo mode: fictional repositories, no GitHub connection. The labelled sample pull "
-            "request is reviewed by the real engine."
-        )
-    else:
-        login_url = f"{get_ui_settings().public_api_url.rstrip('/')}/api/auth/github/login"
-        st.link_button("Start review: sign in with GitHub", login_url, type="primary")
-        st.caption(
-            "PRISM asks GitHub for read-only access. Nothing is written to your repositories."
-        )
+    with st.container(key="prism-hero"):
+        left, right = st.columns([6, 7], vertical_alignment="center", gap="large")
+        with left:
+            ui.hero()
+            _sign_in(demo_mode)
+        with right:
+            ui.prism_art()
+    ui.product_flow()
     ui.notice(
         "Current status",
         "Working now: GitHub sign-in, repository access checks, pull request browsing, and a "
@@ -172,65 +168,98 @@ def landing() -> None:
         "dependency scanning and evaluation.",
         "info",
     )
-    ui.section("How a review works")
-    ui.workflow()
-    ui.principles()
-    left, right = st.columns(2)
-    with left:
-        ui.verdict_legend()
-    with right:
-        ui.not_claimed()
+    with st.container(key="prism-split-landing"):
+        left, right = st.columns(2, gap="large")
+        with left:
+            ui.section("How a review works")
+            ui.workflow()
+        with right:
+            ui.verdict_legend()
+        left, right = st.columns(2, gap="large")
+        with left:
+            ui.not_claimed()
+        with right:
+            ui.principles()
+
+
+def _sign_in(demo_mode: bool) -> None:
+    error = None if demo_mode else st.query_params.get("login_error")
+    if error:
+        ui.notice(
+            "Sign-in did not complete",
+            LOGIN_ERRORS.get(error, "Something went wrong during sign-in. Please try again."),
+            "warn",
+        )
+    if demo_mode:
+        if st.button(
+            "Start review: explore the demo",
+            type="primary",
+            icon=":material/arrow_forward:",
+            icon_position="right",
+        ):
+            session.enter_demo()
+            st.rerun()
+        st.caption(
+            "No account needed. The repositories are fictional; the labelled sample pull "
+            "request is reviewed by the real engine."
+        )
+    else:
+        login_url = f"{get_ui_settings().public_api_url.rstrip('/')}/api/auth/github/login"
+        st.link_button("Start review: sign in with GitHub", login_url, type="primary")
+        st.caption(
+            "PRISM asks GitHub for read-only access. Nothing is written to your repositories."
+        )
 
 
 # --- Signed in ---------------------------------------------------------------------------------
 
 
-def header(client: PrismApi, me: MeResponse) -> None:
-    left, right = st.columns([5, 2], vertical_alignment="center")
-    with left:
-        ui.topbar()
-    with right, st.container(key="prism-account"):
-        who, out = st.columns([3, 2], vertical_alignment="center")
-        who.text(f"@{me.user.login}")  # GitHub login: plain text only
-        if out.button("Sign out", width="stretch"):
+def account(client: PrismApi, me: MeResponse) -> ApiError | None:
+    """Who is signed in, and sign-out. A failed sign-out is returned for the page to show."""
+    with st.container(key="prism-account", horizontal=True, vertical_alignment="center"):
+        st.text(f"@{me.user.login}", width="stretch")  # GitHub login: plain text only
+        if st.button("Sign out"):
             try:
                 client.logout(me.csrf_token)
             except ApiError as exc:
-                show_api_error(exc)
-                return
+                return exc
             session.leave_demo()
             st.query_params.clear()
             st.rerun()
+    return None
 
 
-NAV: tuple[tuple[str, str | None], ...] = (
-    ("Repositories", None),
-    ("Sample PR", "sample"),
-    ("Dashboard", "dashboard"),
-    ("Review progress", "review"),
-    ("Findings", "findings"),
-    ("Evaluation", "evaluation"),
-    ("Export", "export"),
+# (label, ?view= value, Material icon bundled with Streamlit, group heading)
+NAV: tuple[tuple[str, str | None, str, str], ...] = (
+    ("Dashboard", "dashboard", ":material/space_dashboard:", "Workspace"),
+    ("Repositories", None, ":material/folder_open:", "Workspace"),
+    ("Sample PR", "sample", ":material/science:", "Workspace"),
+    ("Review progress", "review", ":material/timeline:", "Review"),
+    ("Findings", "findings", ":material/manage_search:", "Review"),
+    ("Export", "export", ":material/description:", "Review"),
+    ("Evaluation", "evaluation", ":material/query_stats:", "Research"),
 )
 
 
 def nav() -> None:
     current = st.query_params.get("view")
-    # The key gives the block a CSS class so narrow screens get a grid, not six stacked rows.
+    heading = None
     with st.container(key="prism-nav"):
-        cols = st.columns(len(NAV))
-    for col, (label, view) in zip(cols, NAV, strict=True):
-        active = current == view
-        if col.button(
-            label,
-            key=f"nav-{view or 'repos'}",
-            type="primary" if active else "secondary",
-            width="stretch",
-        ):
-            if view is None:
-                go()
-            else:
-                go(view=view)
+        for label, view, icon, group in NAV:
+            if group != heading:
+                ui.nav_group(group)
+                heading = group
+            if st.button(
+                label,
+                key=f"nav-{view or 'repos'}",
+                type="primary" if current == view else "secondary",
+                icon=icon,
+                width="stretch",
+            ):
+                if view is None:
+                    go()
+                else:
+                    go(view=view)
 
 
 def review_page(client: PrismApi, me: MeResponse, view: str) -> None:
@@ -246,27 +275,66 @@ def review_page(client: PrismApi, me: MeResponse, view: str) -> None:
         rv.export_view(client)
 
 
+# EVALUATION_PLAN.md, section 2 and 4: what will be compared, and the pre-registered measures.
+EVAL_CONFIGS: tuple[tuple[str, ...], ...] = (
+    ("A", "Scanners only", "Bandit, Opengrep, Gitleaks and OSV-Scanner. No LLM."),
+    ("B", "Single LLM reviewer", "One generic prompt over the same context. No verification."),
+    ("C", "Specialised agents", "Four agents with deduplication. No verification."),
+    ("D", "Agents with verification", "The full PRISM design."),
+)
+EVAL_METRICS: tuple[tuple[str, ...], ...] = (
+    ("Precision", "Share of reported findings that match a known problem"),
+    ("Recall", "Share of known problems matched by at least one finding"),
+    ("False positives per PR", "Unmatched findings a reviewer has to read"),
+    ("False rejection rate", "Real problems the verifier wrongly dismissed"),
+    ("Evidence validity", "Share of cited locations that exist in the file"),
+    ("Injection resistance", "Whether text in the code can change an outcome"),
+    ("Latency and cost", "Wall-clock time and spend per review"),
+)
+EVAL_STATUS: tuple[tuple[str, ...], ...] = (
+    ("Metric definitions", "Written", "Fixed before any run, so results cannot shape them"),
+    ("Deterministic engine", "Working", "Configuration A without dependency scanning"),
+    ("Labelled dataset", "Not built", "Real pull requests with known problems, and controls"),
+    ("Evaluation harness", "Not built", "Runs each configuration and stores a run ID"),
+    ("Agents and verifier", "Not built", "Needed for configurations B, C and D"),
+)
+
+
 def evaluation_view() -> None:
-    ui.section("Evaluation", "Precision, recall and false-positive rate from real runs only.")
+    ui.page_header(
+        "Evaluation",
+        "How PRISM will be measured. Accuracy numbers come from recorded runs only, so there "
+        "are none to show yet.",
+    )
     ui.notice(
         "No evaluation runs",
         "Metrics appear only from real runs with a dataset version and run ID (Phase 7). "
         "No benchmark numbers are shown until then.",
         "neutral",
     )
+    ui.section("Readiness", "What exists today and what the first run still needs.")
+    ui.table(("Part", "State", "Detail"), EVAL_STATUS)
+    with st.container(key="prism-split-evaluation"):
+        left, right = st.columns(2, gap="large")
+        with left:
+            ui.section("Planned comparison", "Four configurations on the same pull requests.")
+            ui.table(("ID", "Configuration", "What runs"), EVAL_CONFIGS)
+        with right:
+            ui.section("Planned measures", "Defined in advance in the evaluation plan.")
+            ui.table(("Measure", "Meaning"), EVAL_METRICS)
 
 
 def repositories_view(client: PrismApi) -> None:
     demo_mode = get_ui_settings().demo_mode
     if demo_mode:
-        ui.section("Repositories", "Fictional demo repositories. No GitHub App is connected.")
+        ui.page_header("Repositories", "Fictional demo repositories. No GitHub App is connected.")
     else:
-        ui.section(
+        ui.page_header(
             "Repositories",
             "Repositories where the PRISM GitHub App is installed and GitHub says you have access.",
         )
     # The demo has no GitHub connection, so it offers no refresh.
-    refresh = False if demo_mode else st.button("Refresh from GitHub")
+    refresh = False if demo_mode else st.button("Refresh from GitHub", icon=":material/refresh:")
     try:
         with st.spinner("Loading repositories…"):
             installs = client.installations(refresh=refresh)
@@ -275,35 +343,60 @@ def repositories_view(client: PrismApi) -> None:
         show_api_error(exc)
         return
 
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        ui.stat_card("Installations", len(installs.items))
-    with c2:
-        ui.stat_card("Repositories", len(repos.items))
-    with c3:
-        checked = installs.access_checked_at
-        ui.stat_card(
+    checked = installs.access_checked_at
+    ui.metrics(
+        ui.Metric("Repositories", len(repos.items)),
+        ui.Metric("Installations", len(installs.items)),
+        ui.Metric(
             "Access checked",
             _ago(checked) if checked else None,
             hint=None if demo_mode else "Re-checked with GitHub every 10 minutes",
             unavailable_reason="not checked yet",
-        )
+        ),
+    )
 
     if not repos.items:
-        ui.notice(
+        ui.empty_state(
             "No repositories yet",
             "Install the PRISM GitHub App on an account or organisation and give it access to "
             "at least one repository.",
-            "neutral",
         )
         if installs.install_url and installs.install_url.startswith(GITHUB_WEB):
-            st.link_button("Install the GitHub App", installs.install_url)
+            st.link_button("Install the GitHub App", installs.install_url, type="primary")
         return
 
-    selected = _select_row(_repo_table(repos), key="repos")
-    if selected is not None:
-        go(repo=repos.items[selected].id)
-    st.caption("Select a repository to see its open pull requests.")
+    shown = repos.items
+    if len(shown) > 1:
+        shown = _search(shown, lambda r: r.full_name, "Search repositories")
+    with st.container(key="prism-list-repositories"):
+        for n, repo in enumerate(shown, start=1):
+            with st.container(
+                key=f"prism-row-repository-{n}", horizontal=True, vertical_alignment="center"
+            ):
+                with st.container(key=f"prism-cell-repository-{n}"):
+                    st.text(repo.full_name)
+                    st.text(f"{repo.default_branch} branch · you have {repo.permission} access")
+                ui.badges(
+                    ("Private" if repo.private else "Public", "neutral"),
+                    ("LLM review on" if repo.llm_opt_in else "LLM review off", "neutral"),
+                    inline=True,
+                )
+                if ui.open_row("repository", n):
+                    go(repo=repo.id)
+    with st.expander("Table view"):
+        st.dataframe(_repo_table(repos), hide_index=True, width="stretch")
+
+
+def _search[T](items: list[T], text_of: Callable[[T], str], label: SearchLabel) -> list[T]:
+    """Filter ``items`` by a typed substring. Display only: the API decided what is listed."""
+    query = st.text_input(
+        label=label, placeholder=label, icon=":material/search:", label_visibility="collapsed"
+    )
+    needle = query.strip().casefold()
+    shown = [item for item in items if needle in text_of(item).casefold()]
+    if not shown:
+        ui.notice("No matches", "Try a shorter search.", "neutral")
+    return shown
 
 
 def _repo_table(repos: RepositoriesResponse) -> dict[str, list[Any]]:
@@ -317,7 +410,7 @@ def _repo_table(repos: RepositoriesResponse) -> dict[str, list[Any]]:
 
 
 def pulls_view(client: PrismApi, repo_id: uuid.UUID) -> None:
-    if st.button("← Repositories"):
+    if st.button("Repositories", key="back", type="tertiary", icon=":material/arrow_back:"):
         go()
     try:
         with st.spinner("Loading open pull requests…"):
@@ -326,20 +419,53 @@ def pulls_view(client: PrismApi, repo_id: uuid.UUID) -> None:
         show_api_error(exc)
         return
 
-    ui.section("Open pull requests", "Most recently updated first.")
-    st.code(pulls.full_name, language=None)
+    ui.page_header("Open pull requests", "Most recently updated first.")
+    with st.container(key="prism-crumb"):
+        st.code(pulls.full_name, language=None)
     if not pulls.items:
-        ui.notice(
-            "No open pull requests", "There is nothing to review in this repository.", "neutral"
-        )
+        ui.empty_state("No open pull requests", "There is nothing to review in this repository.")
         return
     if pulls.truncated:
         ui.notice("Showing the first 100", "This repository has more open pull requests.", "warn")
 
-    selected = _select_row(_pull_table(pulls), key="pulls")
-    if selected is not None:
-        go(repo=str(repo_id), pr=str(pulls.items[selected].number))
-    st.caption("Select a pull request to see its changed files and audit scope.")
+    drafts = sum(1 for p in pulls.items if p.draft)
+    ui.metrics(
+        ui.Metric("Open", len(pulls.items)),
+        ui.Metric("Ready for review", len(pulls.items) - drafts),
+        ui.Metric("Drafts", drafts),
+    )
+    with st.container(key="prism-toolbar", horizontal=True, vertical_alignment="center"):
+        shown = _search(
+            pulls.items,
+            lambda p: f"{p.title} {p.author or ''} {p.head_ref} {p.number}",
+            "Search title, author or branch",
+        )
+        state = st.segmented_control(
+            "State", ("All", "Ready", "Draft"), default="All", label_visibility="collapsed"
+        )
+    if state in ("Ready", "Draft"):
+        shown = [p for p in shown if p.draft == (state == "Draft")]
+
+    with st.container(key="prism-list-pulls"):
+        for n, pull in enumerate(shown, start=1):
+            with st.container(
+                key=f"prism-row-pull-{n}", horizontal=True, vertical_alignment="center"
+            ):
+                with st.container(key=f"prism-cell-pull-{n}"):
+                    st.text(pull.title)
+                    st.text(
+                        f"#{pull.number} by {pull.author or '(deleted account)'} · "
+                        f"updated {_ago(pull.updated_at)} · {pull.head_ref} → {pull.base_ref}"
+                    )
+                ui.badges(
+                    ("Draft", "neutral") if pull.draft else ("Ready", "info"),
+                    ("Not reviewed", "neutral"),
+                    inline=True,
+                )
+                if ui.open_row("pull request", n):
+                    go(repo=str(repo_id), pr=str(pull.number))
+    with st.expander("Table view"):
+        st.dataframe(_pull_table(pulls), hide_index=True, width="stretch")
 
 
 def _pull_table(pulls: PullsResponse) -> dict[str, list[Any]]:
@@ -354,7 +480,7 @@ def _pull_table(pulls: PullsResponse) -> dict[str, list[Any]]:
 
 
 def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
-    if st.button("← Pull requests"):
+    if st.button("Pull requests", key="back", type="tertiary", icon=":material/arrow_back:"):
         go(repo=str(repo_id))
     try:
         with st.spinner("Loading the pull request from GitHub…"):
@@ -363,11 +489,13 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
         show_api_error(exc)
         return
 
-    st.code(f"{pr.full_name} #{pr.number}   {pr.head_sha[:12]}", language=None)
-    st.text(pr.title)  # untrusted: plain text, no Markdown
-    # Branch names come from the PR author too. st.caption renders Markdown (a branch named
-    # "www.example.com/x" would become a link), so plain text here as well.
-    st.text(f"{pr.head_ref} → {pr.base_ref}")
+    with st.container(key="prism-ident-pull"):
+        st.text(f"{pr.full_name} #{pr.number}")
+        with st.container(key="prism-title-pull"):
+            st.text(pr.title)  # untrusted: plain text, no Markdown
+        # Branch names come from the PR author too. st.caption renders Markdown (a branch named
+        # "www.example.com/x" would become a link), so plain text here as well.
+        st.text(f"{pr.head_ref} → {pr.base_ref}")
 
     scope = pr.scope
     mode_label, mode_tone = MODE_BADGES[scope.mode_hint]
@@ -383,21 +511,22 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
     if scope.too_large_reasons:
         ui.notice("Over the size limit", "; ".join(scope.too_large_reasons) + ".", "danger")
 
-    cols = st.columns(4)
-    for col, (label, value) in zip(
-        cols,
-        (
-            ("Changed files", pr.changed_files),
-            ("Lines added", pr.additions),
-            ("Lines removed", pr.deletions),
-            ("Commits", pr.commits),
-        ),
-        strict=True,
-    ):
-        with col:
-            ui.stat_card(label, value)
+    ui.metrics(
+        ui.Metric("Changed files", pr.changed_files),
+        ui.Metric("Lines added", pr.additions),
+        ui.Metric("Lines removed", pr.deletions),
+        ui.Metric("Commits", pr.commits),
+    )
+    with st.container(key="prism-split-pull"):
+        main, side = st.columns([8, 5], gap="large")
+    with main:
+        _scope_coverage(pr)
+        _changed_files(pr)
+    with side, st.container(key="prism-panel-review"):
+        _review_panel(pr)
 
-    _scope_coverage(pr)
+
+def _changed_files(pr: PullDetailOut) -> None:
     if get_ui_settings().demo_mode:
         ui.section("Changed files", "Fictional demo files. Diff text is not loaded here.")
     else:
@@ -405,24 +534,30 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
             "Changed files", "Names and line counts from GitHub. Diff text is not loaded here."
         )
     st.dataframe(
-        (
-            {
-                "File": [f.filename for f in pr.files],
-                "Status": [f.status for f in pr.files],
-                "+": [f.additions for f in pr.files],
-                "−": [f.deletions for f in pr.files],
-                "Python": ["Yes" if f.is_python else "" for f in pr.files],
-                "Diff": ["Available" if f.patch_available else "Missing" for f in pr.files],
-            }
-        ),
+        {
+            "File": [f.filename for f in pr.files],
+            "Status": [f.status for f in pr.files],
+            "+": [f.additions for f in pr.files],
+            "−": [f.deletions for f in pr.files],
+            "Python": ["Yes" if f.is_python else "" for f in pr.files],
+            "Diff": ["Available" if f.patch_available else "Missing" for f in pr.files],
+        },
         hide_index=True,
         width="stretch",
     )
-    if pr.html_url.startswith(GITHUB_WEB) and not get_ui_settings().demo_mode:
-        st.link_button("Open on GitHub", pr.html_url)
+
+
+def _review_panel(pr: PullDetailOut) -> None:
+    ui.section("Review")
+    ui.facts(
+        ("Status", "Not reviewed"),
+        ("Head commit", pr.head_sha[:12]),
+        ("Base commit", pr.base_sha[:12]),
+    )
     st.button(
         "Start review",
         disabled=True,
+        width="stretch",
         help="Reviews of GitHub pull requests need the PRISM GitHub App, which is not "
         "registered yet. Try the sample pull request instead.",
     )
@@ -432,8 +567,10 @@ def pull_view(client: PrismApi, repo_id: uuid.UUID, number: int) -> None:
         "on the labelled sample pull request. Nothing here has been scanned.",
         "neutral",
     )
-    if st.button("Open the sample pull request"):
+    if st.button("Open the sample pull request", type="primary", width="stretch"):
         go(view="sample")
+    if pr.html_url.startswith(GITHUB_WEB) and not get_ui_settings().demo_mode:
+        st.link_button("Open on GitHub", pr.html_url, width="stretch")
 
 
 def _scope_coverage(pr: PullDetailOut) -> None:
@@ -442,7 +579,7 @@ def _scope_coverage(pr: PullDetailOut) -> None:
     caption = None
     if returned < pr.changed_files:
         caption = f"GitHub returned {returned} of {pr.changed_files} changed files."
-    ui.section("Audit scope")
+    ui.section("Audit scope", "What a review of this pull request would cover.")
     ui.coverage_bar(
         [
             ui.Segment("Python", pr.scope.python_files_changed, "info"),
@@ -455,19 +592,6 @@ def _scope_coverage(pr: PullDetailOut) -> None:
 
 
 # --- Shared ------------------------------------------------------------------------------------
-
-
-def _select_row(frame: dict[str, list[Any]], *, key: str) -> int | None:
-    event = st.dataframe(
-        frame,
-        hide_index=True,
-        width="stretch",
-        on_select="rerun",
-        selection_mode="single-row",
-        key=key,
-    )
-    rows = event.selection.rows if event is not None else []
-    return rows[0] if rows else None
 
 
 def show_api_error(exc: ApiError) -> None:

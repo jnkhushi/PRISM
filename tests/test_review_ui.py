@@ -13,7 +13,10 @@ from ui_fake import FakePrismApi
 
 import prism_ui.session as ui_session
 from prism.api.schemas import AuditOut, AuditsResponse, FindingsResponse, FixturesResponse
-from prism.review import demo_backend
+from prism.review import demo_backend, present
+from prism.review.pipeline import run_review
+from prism.review.scanners import RecordedScannerRunner
+from prism.review.source import load_fixture
 from prism_ui.settings import get_ui_settings
 
 APP = Path(__file__).resolve().parents[1] / "src" / "prism_ui" / "app.py"
@@ -173,11 +176,47 @@ def test_demo_export_offers_both_reports(demo_mode: None) -> None:
     assert "Fixture review" in preview and SECRET not in preview
 
 
+def test_stored_findings_survive_a_module_reload() -> None:
+    """Community Cloud hot-reloads on every push while a visitor's reviews stay in memory."""
+    source = load_fixture("sample-pr-1")
+    finding = run_review(source, RecordedScannerRunner()).findings[0]
+    reloaded = type("Finding", (), {})  # same name, different class
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(present, "Finding", reloaded)
+        payload = present.finding_payload(finding)
+    assert json.loads(json.dumps(payload))["evidence"]["valid"] is True
+
+
+def test_demo_finding_can_be_opened_from_its_row(demo_mode: None) -> None:
+    at = _click(_demo_review(), "View findings")
+    _click(at, "Open finding 5")
+    assert at.query_params["finding"].endswith("-005")
+    text = _visible_text(at)
+    assert "Possible hard-coded secret" in text and "«redacted»" in text
+    assert SECRET not in text
+    assert "Independent AI verifier" in text and "Not run: not built yet" in text
+
+
+def test_remediation_is_labelled_as_general_guidance(demo_mode: None) -> None:
+    at = _click(_demo_review(), "View findings")
+    assert any("General guidance written by PRISM" in c.value for c in at.caption)
+
+
+def test_filters_hide_rows_but_never_change_the_counts(demo_mode: None) -> None:
+    at = _click(_demo_review(), "View findings")
+    before = next(line for line in _html(at).splitlines() if "CONFIRMED <b>" in line)
+    at.selectbox[0].select("REJECTED").run()
+    assert "Nothing matches these filters" in _html(at)
+    assert before in _html(at)
+
+
 def test_demo_dashboard_lists_this_sessions_reviews(demo_mode: None) -> None:
     at = _click(_demo_review(), "Dashboard")
     table = at.dataframe[0].value
     assert list(table["Source"]) == ["FIXTURE"]
     assert list(table["Status"]) == ["COMPLETED"]
+    _click(at, "Open review 1")
+    assert at.query_params["view"] == "review"
 
 
 # --- API-backed states: running, partial, failed ---------------------------------------------

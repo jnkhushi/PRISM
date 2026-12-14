@@ -36,7 +36,9 @@ def fixture_payload(fixture_id: str) -> dict[str, Any]:
 
 
 def finding_payload(finding: dict[str, Any] | Finding) -> dict[str, Any]:
-    data = finding.model_dump(mode="json") if isinstance(finding, Finding) else dict(finding)
+    # Test for the dict, not for Finding: a demo session can outlive a hot reload (Community
+    # Cloud reloads on every push), and its stored findings then belong to the old class.
+    data = dict(finding) if isinstance(finding, dict) else finding.model_dump(mode="json")
     data["status_explanation"] = explain(
         VerificationStatus(data["status"]), str(data["status_reason"])
     )

@@ -1,4 +1,4 @@
-"""Precision Noir colour tokens meet WCAG 2.2 AA, computed from styles.css itself.
+"""Obsidian Signal colour tokens meet WCAG 2.2 AA, computed from styles.css itself.
 
 Translucent layers are composited the way the browser paints them, so the check uses the
 real (lightest) backgrounds text sits on, not just the page colour.
@@ -72,21 +72,23 @@ def _solid(name: str) -> RGB:
 
 BG = _solid("bg")
 ELEVATED = _solid("bg-elevated")
-# The page background with its grid lines and top glow (see .stApp in styles.css).
-PAGE_LIGHTEST = _over((34, 211, 238), 0.07, _over((255, 255, 255), 0.022, BG))
+# The page background at the brightest point of its top glow (see .stApp in styles.css).
+PAGE_LIGHTEST = _over((125, 120, 255), 0.09, BG)
 BACKGROUNDS = {
     "page": PAGE_LIGHTEST,
     "elevated": ELEVATED,
+    "code": _solid("code-bg"),
     "card": _layer("surface", ELEVATED),
     "card-hover": _layer("surface-hover", ELEVATED),
 }
-ACCENT_SOFT = _layer("accent-soft", PAGE_LIGHTEST)  # eyebrow pill, hovered buttons
+ACCENT_SOFT = _layer("accent-soft", PAGE_LIGHTEST)  # selected rows, active nav item
 
 TEXT_TOKENS = [
     "text",
     "text-muted",
     "text-subtle",
     "accent",
+    "signal",
     "ok",
     "warn",
     "danger",
@@ -107,6 +109,26 @@ def test_text_colours_meet_aa(token: str, background: str) -> None:
 @pytest.mark.parametrize("token", ["text", "accent"])
 def test_text_on_accent_tint_meets_aa(token: str) -> None:
     assert contrast(_solid(token), ACCENT_SOFT) >= 4.5
+
+
+@pytest.mark.parametrize("fill", ["accent-fill", "accent-fill-hover"])
+def test_primary_button_text_meets_aa(fill: str) -> None:
+    assert contrast(_solid("on-accent"), _solid(fill)) >= 4.5
+
+
+def test_glow_matches_the_stylesheet() -> None:
+    """PAGE_LIGHTEST above is only meaningful while it mirrors the real gradient."""
+    assert "rgba(125, 120, 255, 0.09), transparent 70%" in CSS
+
+
+def test_stylesheet_survives_the_html_sanitiser() -> None:
+    # DOMPurify removes a whole <style> element whose text contains something tag-like.
+    assert not re.search(r"<[/\w!]", CSS)
+
+
+def test_stylesheet_makes_no_external_request() -> None:
+    assert "@import" not in CSS
+    assert all(url.startswith("data:") for url in re.findall(r'url\("([^"]+)"\)', CSS))
 
 
 SEGMENT_RULES = dict(
@@ -141,6 +163,11 @@ def test_streamlit_theme_matches_tokens() -> None:
     }
     for key, value in expected.items():
         assert re.search(rf'^{key}\s*=\s*"{re.escape(value.strip())}"', CONFIG, re.MULTILINE), key
+
+
+def test_entrance_animation_never_hides_text() -> None:
+    rise = re.search(r"@keyframes prism-rise \{(.+?)\}\s*\}", CSS)
+    assert rise is not None and "opacity" not in rise.group(1)
 
 
 def test_reduced_motion_is_respected() -> None:

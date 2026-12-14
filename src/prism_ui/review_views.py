@@ -1,12 +1,15 @@
 """Review pages: sample pull request, review progress, findings, export and dashboard.
 
 Everything shown comes from the API (or, in the public demo, the in-process demo backend that
-runs the real engine). These pages compute nothing beyond counts. Repository text (titles,
-paths, code, diffs, scanner messages) is shown only through st.text, st.code or st.dataframe;
-calls that render Markdown get string literals (NFR-SEC-9, enforced by test_ui_boundary).
+runs the real engine). These pages compute nothing beyond counts, durations between recorded
+events and the checksum of a downloaded file. Repository text (titles, paths, code, diffs,
+scanner messages) is shown only through st.text, st.code or st.dataframe; calls that render
+Markdown get string literals (NFR-SEC-9, enforced by test_ui_boundary).
 """
 
+import hashlib
 import uuid
+from collections import Counter
 from datetime import datetime
 
 import streamlit as st
@@ -14,6 +17,7 @@ import streamlit as st
 from prism.api.schemas import AuditOut, FindingOut, MeResponse
 from prism_ui import components as ui
 from prism_ui.api_client import ApiError, PrismApi
+from prism_ui.guidance import GUIDANCE, OTHER_LABEL, category_label
 from prism_ui.settings import get_ui_settings
 from prism_ui.verdicts import DISPLAY_ORDER, VERDICTS, present
 
@@ -33,6 +37,17 @@ EVENT_STATES: dict[str, ui.StageState] = {
     "DONE": "done",
     "PARTIAL": "partial",
     "FAILED": "failed",
+}
+STATUS_TONES: dict[str, ui.Tone] = {
+    "COMPLETED": "ok",
+    "PARTIAL": "warn",
+    "FAILED": "danger",
+    "RUNNING": "info",
+    "QUEUED": "info",
+}
+SCANNER_MODES = {
+    "RECORDED": "Replayed from a recorded run of the real image",
+    "DOCKER": "Ran in Docker for this review",
 }
 SCANNER_PLAN = {
     "Tool": ["Bandit 1.9.4", "Opengrep 2.1.0", "Gitleaks 8.30.1", "OSV-Scanner"],
@@ -93,14 +108,24 @@ def _audit_id(client: PrismApi) -> uuid.UUID | None:
 
 
 def _no_review_yet() -> None:
-    ui.notice(
+    ui.empty_state(
         "No review has run yet",
         "Start one from the sample pull request. Reviews of GitHub pull requests need the "
         "GitHub App, which is not registered yet.",
-        "neutral",
     )
-    if st.button("Open the sample pull request", type="primary"):
-        _go(view="sample")
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        if st.button("Open the sample pull request", type="primary"):
+            _go(view="sample")
+
+
+def _identity(audit: AuditOut) -> None:
+    """Which pull request and commit this page is about."""
+    with st.container(key="prism-ident-audit"):
+        st.text(f"{audit.repository} #{audit.pr_number} · head {audit.head_sha[:12]}")
+        with st.container(key="prism-title-audit"):
+            st.text(audit.pr_title)
+        if audit.source == "FIXTURE":
+            ui.badges(("Fixture review: not a GitHub pull request", "warn"))
 
 
 def _when(value: datetime | None) -> str:
@@ -111,25 +136,34 @@ def _when(value: datetime | None) -> str:
 
 
 def sample_view(client: PrismApi, me: MeResponse) -> None:
-    ui.section("Sample pull request", "A labelled fixture for demonstrating a complete review.")
-    fixture_notice()
+    ui.page_header("Sample pull request", "A labelled fixture for running a complete review.")
     fixture = client.fixture(FIXTURE_ID)
-    st.code(
-        f"{fixture.repository} #{fixture.number}   fixture head {fixture.head_sha[:12]}",
-        language=None,
+    with st.container(key="prism-ident-sample"):
+        st.text(f"{fixture.repository} #{fixture.number} · head {fixture.head_sha[:12]}")
+        with st.container(key="prism-title-sample"):
+            st.text(fixture.title)
+        st.text(f"{fixture.head_ref} → {fixture.base_ref}")
+        ui.badges(("Fixture: not a GitHub pull request", "warn"), ("Python changes", "info"))
+    ui.metrics(
+        ui.Metric("Changed files", len(fixture.files)),
+        ui.Metric("Lines added", sum(f.additions for f in fixture.files)),
+        ui.Metric("Lines removed", sum(f.deletions for f in fixture.files)),
     )
-    st.text(fixture.title)
-    st.text(f"{fixture.head_ref} → {fixture.base_ref}")
-    ui.badges(("Fixture: not a GitHub pull request", "warn"), ("Python changes", "ok"))
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        ui.stat_card("Changed files", len(fixture.files))
-    with c2:
-        ui.stat_card("Lines added", sum(f.additions for f in fixture.files))
-    with c3:
-        ui.stat_card("Lines removed", sum(f.deletions for f in fixture.files))
+    with st.container(key="prism-split-sample"):
+        side, main = st.columns([5, 8], gap="large")
+    with side, st.container(key="prism-panel-run"):
+        _run_panel(client, me)
+    with main:
+        ui.section("Changed files", "Diffs computed from the fixture's base and head trees.")
+        for changed in fixture.files:
+            st.text(
+                f"{changed.path}  ({changed.status}, +{changed.additions} -{changed.deletions})"
+            )
+            st.code(changed.diff or "(no diff)", language="diff")
 
-    ui.section("Run the review", "Intake, manifest, scanners, evidence, dedupe, verdicts, report.")
+
+def _run_panel(client: PrismApi, me: MeResponse) -> None:
+    ui.section("Run the review", "Seven stages, from pinned commit to report.")
     if get_ui_settings().demo_mode:
         st.caption(
             "Public demo: the scanner step is replayed from a recorded run of the real scanner "
@@ -137,7 +171,7 @@ def sample_view(client: PrismApi, me: MeResponse) -> None:
         )
     else:
         st.caption("Queued for the PRISM worker, which runs the Docker-isolated scanners.")
-    if st.button("Start review", type="primary"):
+    if st.button("Start review", type="primary", width="stretch", icon=":material/play_arrow:"):
         try:
             audit = client.create_audit(FIXTURE_ID, me.csrf_token)
         except ApiError as exc:
@@ -145,11 +179,7 @@ def sample_view(client: PrismApi, me: MeResponse) -> None:
             st.text(exc.title)
             return
         _go(view="review", audit=audit.id)
-
-    ui.section("Changed files", "Diffs computed from the fixture's base and head trees.")
-    for changed in fixture.files:
-        st.text(f"{changed.path}  ({changed.status}, +{changed.additions} -{changed.deletions})")
-        st.code(changed.diff or "(no diff)", language="diff")
+    fixture_notice()
 
 
 # --- Review progress -------------------------------------------------------------------------
@@ -170,8 +200,32 @@ def _stage_states(audit: AuditOut) -> list[tuple[str, ui.StageState]]:
     return states
 
 
+def _stage_timings(audit: AuditOut) -> dict[str, str]:
+    """Time between a stage's own STARTED event and its last one. Nothing is estimated."""
+    labels = dict(STAGES)
+    started: dict[str, datetime] = {}
+    timings: dict[str, str] = {}
+    for event in audit.events:
+        if event.stage not in labels:
+            continue
+        if event.state == "STARTED":
+            started[event.stage] = event.at
+        elif event.stage in started:
+            ms = (event.at - started[event.stage]).total_seconds() * 1000
+            timings[labels[event.stage]] = _duration(ms)
+    if audit.scanner_mode == "RECORDED" and "Scanners" in timings:
+        timings["Scanners"] = "replayed"  # the milliseconds would time the replay, not a scan
+    return timings
+
+
+def _duration(ms: float) -> str:
+    if ms < 1:
+        return "under 1 ms"
+    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
+
+
 def review_view(client: PrismApi) -> None:
-    ui.section("Review progress", "Stages and scanner results from this review's own events.")
+    ui.page_header("Review progress", "Stages and scanner results from this review's own events.")
     audit_id = _audit_id(client)
     if audit_id is None:
         _no_review_yet()
@@ -194,15 +248,9 @@ def review_view(client: PrismApi) -> None:
 
 
 def _progress(audit: AuditOut) -> None:
-    if audit.source == "FIXTURE":
-        ui.badges(("Fixture review: not a GitHub pull request", "warn"))
-    st.code(
-        f"{audit.repository} #{audit.pr_number}   head {audit.head_sha[:12]}   "
-        f"status {audit.status}",
-        language=None,
-    )
-    st.text(audit.pr_title)
-    ui.pipeline_stepper(_stage_states(audit))
+    _identity(audit)
+    with st.container(key="prism-panel-pipeline"):
+        ui.pipeline_stepper(_stage_states(audit), _stage_timings(audit))
 
     if audit.status == "COMPLETED":
         ui.notice("Review completed", "Every stage finished and every scanner ran.", "ok")
@@ -220,7 +268,24 @@ def _progress(audit: AuditOut) -> None:
     else:
         ui.notice("Review running", "This page refreshes every two seconds.", "info")
 
-    scanner_mode_notice(audit.scanner_mode)
+    if audit.status in ("COMPLETED", "PARTIAL"):
+        ui.section("Outcome", "Counts by verdict. Zero findings never means secure.")
+        ui.verdict_bar(audit.counts)
+        with st.container(horizontal=True):
+            if st.button("View findings", type="primary"):
+                _go(view="findings", audit=audit.id)
+            if st.button("Export report"):
+                _go(view="export", audit=audit.id)
+
+    with st.container(key="prism-split-review"):
+        main, side = st.columns([8, 5], gap="large")
+    with main:
+        _run_records(audit)
+    with side:
+        _provenance(audit)
+
+
+def _run_records(audit: AuditOut) -> None:
     if audit.scanners:
         ui.section("Scanners", "One row per tool. Failures and timeouts are shown, not hidden.")
         st.dataframe(
@@ -235,33 +300,6 @@ def _progress(audit: AuditOut) -> None:
             hide_index=True,
             width="stretch",
         )
-    if audit.toolchain:
-        st.dataframe(
-            {
-                "Toolchain": ["Scanner mode", "Image", "Recorded at", "Rules"],
-                "Value": [
-                    str(audit.toolchain.get("scanner_mode", "")),
-                    str(audit.toolchain.get("image", "")),
-                    str(audit.toolchain.get("recorded_at") or "not applicable"),
-                    str(audit.toolchain.get("rules", "")),
-                ],
-            },
-            hide_index=True,
-            width="stretch",
-        )
-
-    if audit.status in ("COMPLETED", "PARTIAL"):
-        ui.section("Outcome", "Counts by verdict. Zero findings never means secure.")
-        cols = st.columns(len(DISPLAY_ORDER))
-        for col, status in zip(cols, DISPLAY_ORDER, strict=True):
-            with col:
-                ui.stat_card(VERDICTS[status].label, audit.counts.get(status, 0))
-        a, b = st.columns(2)
-        if a.button("View findings", type="primary", width="stretch"):
-            _go(view="findings", audit=audit.id)
-        if b.button("Export report", width="stretch"):
-            _go(view="export", audit=audit.id)
-
     if audit.events:
         ui.section("Event log", "Recorded by the pipeline as each stage started and finished.")
         st.dataframe(
@@ -275,6 +313,20 @@ def _progress(audit: AuditOut) -> None:
             hide_index=True,
             width="stretch",
         )
+
+
+def _provenance(audit: AuditOut) -> None:
+    ui.section("Provenance", "Where the scanner results came from.")
+    scanner_mode_notice(audit.scanner_mode)
+    if audit.toolchain:
+        ui.facts(
+            ("Scanner mode", audit.toolchain.get("scanner_mode", "")),
+            ("Image", audit.toolchain.get("image", "")),
+            ("Recorded at", audit.toolchain.get("recorded_at") or "not applicable"),
+            ("Rules", audit.toolchain.get("rules", "")),
+            ("Review started", _when(audit.created_at)),
+            ("Review finished", _when(audit.finished_at)),
+        )
     if audit.not_checked:
         ui.section("Not checked", "Limits of this review, stated so nothing is assumed.")
         for item in audit.not_checked:
@@ -285,10 +337,13 @@ def _progress(audit: AuditOut) -> None:
 
 
 FILTERS: tuple[str, ...] = ("All", "CONFIRMED", "NEEDS_REVIEW", "INCONCLUSIVE", "REJECTED")
+SEVERITY_FILTERS: tuple[str, ...] = ("All", *ui.SEVERITIES)
+CATEGORY_FILTERS: tuple[str, ...] = ("All", *(g.label for g in GUIDANCE.values()), OTHER_LABEL)
+LANGUAGES = {".py": "python", ".pyi": "python", ".yaml": "yaml", ".yml": "yaml", ".json": "json"}
 
 
 def findings_view(client: PrismApi) -> None:
-    ui.section(
+    ui.page_header(
         "Findings",
         "Scanner results after the evidence check, deduplication and deterministic verdicts.",
     )
@@ -299,25 +354,76 @@ def findings_view(client: PrismApi) -> None:
         return
     audit = client.audit(audit_id)
     if audit.status not in ("COMPLETED", "PARTIAL"):
-        ui.notice("No findings yet", "This review has not finished.", "neutral")
+        ui.empty_state("No findings yet", "This review has not finished.")
         return
-    if audit.source == "FIXTURE":
-        ui.badges(("Fixture review: not a GitHub pull request", "warn"))
+    _identity(audit)
+    if audit.status == "PARTIAL":
+        ui.notice(
+            "This review has gaps",
+            "Some coverage is missing, so this list may be incomplete. The review page says why.",
+            "warn",
+        )
     items = client.findings(audit_id).items
     if not items:
-        ui.notice(
+        ui.empty_state(
             "No findings",
             "The scanners reported nothing that passed validation. This is not a statement "
             "that the code is secure.",
-            "neutral",
         )
         return
-    choice = st.selectbox("Filter by verdict", FILTERS)
-    shown = [f for f in items if choice == "All" or present(f.status)[0].label == choice]
+    ui.verdict_bar(audit.counts)
+    shown = _filtered(items)
     if not shown:
-        ui.notice("Nothing matches this filter", "Choose another verdict.", "neutral")
+        ui.notice("Nothing matches these filters", "Change a filter or the search.", "neutral")
         return
-    event = st.dataframe(
+    wanted = st.query_params.get("finding")
+    selected = next((f for f in shown if f.public_id == wanted), shown[0])
+    with st.container(key="prism-split-findings"):
+        left, right = st.columns([5, 8], gap="medium")
+    with left, st.container(key="prism-list-findings"):
+        for n, finding in enumerate(shown, start=1):
+            _finding_row(n, finding, selected=finding is selected)
+    with right, st.container(key="prism-panel-finding"):
+        finding_detail(selected, audit)
+    with st.expander("Table view"):
+        _findings_table(shown)
+    ui.verdict_legend()
+
+
+def _filtered(items: list[FindingOut]) -> list[FindingOut]:
+    """Display filters only: every finding stays counted in the bar above."""
+    with st.container(key="prism-filters"):
+        c1, c2, c3, c4 = st.columns([3, 3, 3, 5], vertical_alignment="bottom")
+    verdict = c1.selectbox("Filter by verdict", FILTERS)
+    severity = c2.selectbox("Severity", SEVERITY_FILTERS)
+    category = c3.selectbox("Category", CATEGORY_FILTERS)
+    query = c4.text_input("Search title, file or rule", icon=":material/search:")
+    needle = query.strip().casefold()
+    return [
+        f
+        for f in items
+        if (verdict == "All" or present(f.status)[0].label == verdict)
+        and (severity == "All" or f.severity == severity)
+        and (category == "All" or category_label(f.category) == category)
+        and needle in f"{f.public_id} {f.title} {f.path} {' '.join(f.sources)}".casefold()
+    ]
+
+
+def _finding_row(n: int, finding: FindingOut, *, selected: bool) -> None:
+    suffix = "-selected" if selected else ""
+    with st.container(key=f"prism-row-finding-{n}{suffix}"):
+        with st.container(key=f"prism-cell-finding-{n}"):
+            # Titles can fall back to scanner text, and paths come from the repository.
+            st.text(finding.title)
+            st.text(f"{finding.path}:{finding.start_line}")
+        ui.finding_tags(finding.severity, finding.status)
+        if ui.open_row("finding", n):
+            st.query_params["finding"] = finding.public_id
+            st.rerun()
+
+
+def _findings_table(shown: list[FindingOut]) -> None:
+    st.dataframe(
         {
             "ID": [f.public_id for f in shown],
             "Verdict": [present(f.status)[0].label for f in shown],
@@ -329,143 +435,259 @@ def findings_view(client: PrismApi) -> None:
         },
         hide_index=True,
         width="stretch",
-        on_select="rerun",
-        selection_mode="single-row",
         key="prism-findings-table",
     )
-    rows = event.selection.rows if event is not None else []
-    selected = shown[rows[0]] if rows else shown[0]
-    st.caption("Select a row to open its evidence. The first finding is shown by default.")
-    finding_detail(selected)
-    ui.verdict_legend()
 
 
-def finding_detail(finding: FindingOut) -> None:
-    ui.section("Finding detail", "Exact lines from the audited head, and how the verdict was set.")
-    ui.verdict_badge(finding.status)
-    st.text(f"{finding.public_id}: {finding.title}")
-    st.text(
-        f"{finding.severity} severity · {finding.confidence} confidence · "
-        f"{finding.cwe or 'no CWE'} · {finding.category}"
-    )
-    where = "introduced by this pull request" if finding.introduced else "pre-existing line"
-    st.text(f"{finding.path}, lines {finding.start_line}–{finding.end_line} ({where})")
-
-    st.caption("Why this verdict")
-    st.text(finding.status_explanation or finding.status_reason)
-    st.caption("Rule trace (deterministic)")
-    st.code(" > ".join(finding.rule_trace), language=None)
-
-    st.caption("Evidence at the audited commit")
-    if finding.evidence.valid and finding.evidence.lines:
-        marked = range(finding.evidence.start_line, finding.evidence.end_line + 1)
-        st.code(
-            "\n".join(
-                f"{'>' if n in marked else ' '} {n:>4}  {text}"
-                for n, text in finding.evidence.lines
-            ),
-            language=None,
+def finding_detail(finding: FindingOut, audit: AuditOut) -> None:
+    ui.finding_tags(finding.severity, finding.status, inline=False)
+    with st.container(key="prism-ident-finding"):
+        with st.container(key="prism-title-finding"):
+            st.text(finding.title)
+        st.text(
+            f"{finding.public_id} · {finding.cwe or 'no CWE'} · "
+            f"{category_label(finding.category)} · {finding.confidence.lower()} scanner confidence"
         )
+
+    ui.section("Why this verdict")
+    st.text(finding.status_explanation or finding.status_reason)
+
+    _evidence(finding, audit)
+    _checked(finding)
+
+    entry = GUIDANCE.get(finding.category)
+    ui.section("About this kind of finding")
+    if entry is None:
+        st.caption("PRISM has no written guidance for this category.")
     else:
+        ui.guidance_risk(entry)
+        ui.section("How it is usually fixed")
+        ui.guidance_steps(entry)
+        st.caption(
+            "General guidance written by PRISM for this category. It was not generated for, or "
+            "tested against, this code."
+        )
+
+    with st.expander("Scanner output and rule trace", expanded=True):
+        st.caption("Scanner rules that reported it")
+        st.code("\n".join(finding.sources), language=None)
+        st.caption("Scanner messages (tool output, shown as text)")
+        for message in finding.messages:
+            st.text(f"• {message}")
+        st.caption("Rule trace (deterministic)")
+        st.code(" > ".join(finding.rule_trace), language=None)
+
+
+def _evidence(finding: FindingOut, audit: AuditOut) -> None:
+    ui.section("Evidence", "Read from the audited commit. Flagged lines are marked with >.")
+    evidence = finding.evidence
+    if not (evidence.valid and evidence.lines):
         ui.notice(
             "Evidence check failed",
             "The reported location does not match the audited commit.",
             "danger",
         )
-        st.text(finding.evidence.error or "unknown")
+        st.text(evidence.error or "unknown")
+        return
+    marked = [evidence.start_line <= n <= evidence.end_line for n, _ in evidence.lines]
+    with st.container(key="prism-evidence"):
+        with st.container(key="prism-evidence-head", horizontal=True):
+            end = f"-{finding.end_line}" if finding.end_line != finding.start_line else ""
+            st.text(f"{finding.path}:{finding.start_line}{end}", width="stretch")
+            st.text(f"head {audit.head_sha[:12]}")
+        if any(marked):
+            ui.evidence_band(marked.index(True), sum(marked))
+        suffix = finding.path[finding.path.rfind(".") :] if "." in finding.path else ""
+        # Line numbers are part of the text, so they always match the audited file.
+        st.code(
+            "\n".join(
+                f"{'>' if hit else ' '} {n:>4}  {text}"
+                for hit, (n, text) in zip(marked, evidence.lines, strict=True)
+            ),
+            language=LANGUAGES.get(suffix),
+        )
 
-    st.caption("Scanner rules that reported it")
-    st.code("\n".join(finding.sources), language=None)
-    st.caption("Scanner messages (tool output, shown as text)")
-    for message in finding.messages:
-        st.text(f"• {message}")
+
+def _checked(finding: FindingOut) -> None:
+    valid = finding.evidence.valid
+    tools = {source.split(":", 1)[0] for source in finding.sources}
+    ui.section("What was checked")
+    ui.checks(
+        (
+            "Location matches the audited commit",
+            "Valid" if valid else "Failed",
+            "ok" if valid else "danger",
+        ),
+        (
+            "On a line this pull request added",
+            "Yes" if finding.introduced else "No, it was there before",
+            "info" if finding.introduced else "neutral",
+        ),
+        (
+            "Reported by more than one scanner",
+            f"Yes, {len(tools)} scanners" if len(tools) > 1 else "No, one scanner",
+            "info" if len(tools) > 1 else "neutral",
+        ),
+        ("Independent AI verifier", "Not run: not built yet", "neutral"),
+    )
 
 
 # --- Export ---------------------------------------------------------------------------------
 
 
 def export_view(client: PrismApi) -> None:
-    ui.section("Export", "JSON and Markdown reports generated from this review.")
+    ui.page_header("Export", "JSON and Markdown reports generated from this review.")
     audit_id = _audit_id(client)
     if audit_id is None:
         _no_review_yet()
         return
     audit = client.audit(audit_id)
     if audit.status not in ("COMPLETED", "PARTIAL"):
-        ui.notice("Nothing to export yet", "The report exists once the review finishes.", "neutral")
+        ui.empty_state("Nothing to export yet", "The report exists once the review finishes.")
         return
-    if audit.source == "FIXTURE":
-        ui.badges(("Fixture review: not a GitHub pull request", "warn"))
     report_json = client.report_file(audit_id, "json")
     report_md = client.report_file(audit_id, "md")
-    a, b = st.columns(2)
-    with a:
+    with st.container(key="prism-panel-cover"):
+        _identity(audit)
+        ui.verdict_bar(audit.counts)
+        ui.facts(
+            ("Base commit", audit.base_sha),
+            ("Head commit", audit.head_sha),
+            (
+                "Coverage",
+                "Incomplete: see the report"
+                if audit.is_partial
+                else "All stages ran; limits in report",
+            ),
+            ("Scanner step", SCANNER_MODES.get(audit.scanner_mode or "", "unknown")),
+            ("AI verifier", "Not run: not built yet"),
+            ("Finished", _when(audit.finished_at)),
+        )
+    a, b = st.columns(2, gap="medium")
+    with a, st.container(key="prism-panel-json"):
+        ui.section("JSON", "For tools: every finding, event, scanner run and limit.")
+        _file_facts(report_json)
         st.download_button(
             "Download JSON",
             report_json,
             file_name=f"prism-{audit_id}.json",
             mime="application/json",
             width="stretch",
+            icon=":material/download:",
         )
-    with b:
+    with b, st.container(key="prism-panel-markdown"):
+        ui.section("Markdown", "For people: summary, evidence, reasons and limits.")
+        _file_facts(report_md)
         st.download_button(
             "Download Markdown",
             report_md,
             file_name=f"prism-{audit_id}.md",
             mime="text/markdown",
             width="stretch",
+            icon=":material/download:",
         )
-    st.caption("Markdown preview (shown as source text, not rendered)")
-    st.code(report_md.decode("utf-8", errors="replace"), language="markdown")
+    ui.section("Report preview", "The Markdown file as source text. It is not rendered here.")
+    st.code(
+        report_md.decode("utf-8", errors="replace"),
+        language="markdown",
+        height=560,
+        wrap_lines=True,
+    )
+
+
+def _file_facts(content: bytes) -> None:
+    ui.facts(
+        ("Size", f"{len(content) / 1024:.1f} KB"),
+        ("SHA-256", hashlib.sha256(content).hexdigest()),
+    )
 
 
 # --- Dashboard ------------------------------------------------------------------------------
 
 
 def dashboard_view(client: PrismApi) -> None:
-    demo = get_ui_settings().demo_mode
-    if demo:
-        ui.section("Dashboard", "Reviews started in this browser session.")
+    if get_ui_settings().demo_mode:
+        ui.page_header("Dashboard", "Reviews started in this browser session.")
     else:
-        ui.section("Dashboard", "Reviews you started.")
+        ui.page_header("Dashboard", "Reviews you started.")
     audits = client.audits().items
-    c1, c2, c3 = st.columns(3)
     if not audits:
-        with c1:
-            ui.stat_card("Reviews", None, unavailable_reason="no review has run yet")
-        with c2:
-            ui.stat_card("Findings", None, unavailable_reason="no review has run yet")
-        with c3:
-            ui.stat_card("Needs review", None, unavailable_reason="no review has run yet")
+        reason = "no review has run yet"
+        ui.metrics(
+            ui.Metric("Reviews", None, unavailable_reason=reason),
+            ui.Metric("Findings", None, unavailable_reason=reason),
+            ui.Metric("Needs review", None, unavailable_reason=reason),
+        )
         _no_review_yet()
     else:
         finished = [a for a in audits if a.status in ("COMPLETED", "PARTIAL")]
-        with c1:
-            ui.stat_card("Reviews", len(audits))
-        with c2:
-            ui.stat_card("Findings", sum(sum(a.counts.values()) for a in finished))
-        with c3:
-            ui.stat_card(
-                "Needs review", sum(a.counts.get("NEEDS_HUMAN_REVIEW", 0) for a in finished)
-            )
-        table: dict[str, list[object]] = {
-            "#": list(range(1, len(audits) + 1)),
-            "Started": [_when(a.created_at) for a in audits],
-            "Pull request": [f"{a.repository} #{a.pr_number}" for a in audits],
-            "Source": [a.source for a in audits],
-            "Status": [a.status for a in audits],
-            "Scanners": [a.scanner_mode or "" for a in audits],
-        }
-        for status in DISPLAY_ORDER:
-            table[VERDICTS[status].label] = [a.counts.get(status, 0) for a in audits]
-        st.dataframe(table, hide_index=True, width="stretch")
-        # Options are row numbers with PRISM-generated text only (no repository text).
-        index = st.selectbox(
-            "Open a review",
-            range(len(audits)),
-            format_func=lambda i: f"#{i + 1}  {_when(audits[i].created_at)}  {audits[i].status}",
+        ui.metrics(
+            ui.Metric("Reviews", len(audits), hint=f"{len(finished)} finished"),
+            ui.Metric(
+                "Findings",
+                sum(sum(a.counts.values()) for a in finished),
+                hint="Across finished reviews",
+            ),
+            ui.Metric(
+                "Needs review",
+                sum(a.counts.get("NEEDS_HUMAN_REVIEW", 0) for a in finished),
+                hint="Waiting for a person to decide",
+            ),
         )
-        if st.button("Open review", type="primary"):
-            _go(view="review", audit=audits[index].id)
+        if finished:
+            _latest_review(client, finished[0])
+        _recent_reviews(audits)
     ui.section("Scanners", "Pinned in the prism-scanners image (TECH_STACK D-07 to D-11).")
     st.dataframe(SCANNER_PLAN, hide_index=True, width="stretch")
+
+
+def _latest_review(client: PrismApi, audit: AuditOut) -> None:
+    findings = client.findings(uuid.UUID(audit.id)).items
+    with st.container(key="prism-split-dashboard"):
+        left, right = st.columns([8, 5], gap="medium")
+    with left, st.container(key="prism-panel-latest"):
+        ui.section("Latest finished review")
+        _identity(audit)
+        ui.verdict_bar(audit.counts)
+        with st.container(horizontal=True):
+            if st.button("Investigate findings", type="primary"):
+                _go(view="findings", audit=audit.id)
+            if st.button("Start another review"):
+                _go(view="sample")
+    with right, st.container(key="prism-panel-severity"):
+        ui.section("Severity in this review", "Assigned by the scanners, before verdicts.")
+        ui.severity_bars(Counter(f.severity for f in findings))
+
+
+def _recent_reviews(audits: list[AuditOut]) -> None:
+    ui.section("Recent reviews", "Newest first.")
+    with st.container(key="prism-list-reviews"):
+        for n, audit in enumerate(audits, start=1):
+            with st.container(
+                key=f"prism-row-review-{n}", horizontal=True, vertical_alignment="center"
+            ):
+                with st.container(key=f"prism-cell-review-{n}"):
+                    st.text(audit.pr_title)
+                    st.text(f"{audit.repository} #{audit.pr_number} · {_when(audit.created_at)}")
+                tags: list[tuple[str, ui.Tone]] = [
+                    (audit.status.capitalize(), STATUS_TONES.get(audit.status, "neutral"))
+                ]
+                if audit.status in ("COMPLETED", "PARTIAL"):
+                    tags.append((f"{sum(audit.counts.values())} findings", "neutral"))
+                if audit.source == "FIXTURE":
+                    tags.append(("Fixture", "warn"))
+                ui.badges(*tags, inline=True)
+                if ui.open_row("review", n):
+                    _go(view="review", audit=audit.id)
+    table: dict[str, list[object]] = {
+        "#": list(range(1, len(audits) + 1)),
+        "Started": [_when(a.created_at) for a in audits],
+        "Pull request": [f"{a.repository} #{a.pr_number}" for a in audits],
+        "Source": [a.source for a in audits],
+        "Status": [a.status for a in audits],
+        "Scanners": [a.scanner_mode or "" for a in audits],
+    }
+    for status in DISPLAY_ORDER:
+        table[VERDICTS[status].label] = [a.counts.get(status, 0) for a in audits]
+    with st.expander("Table view"):
+        st.dataframe(table, hide_index=True, width="stretch")

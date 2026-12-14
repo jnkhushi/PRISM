@@ -1,6 +1,7 @@
-# UI notes: Streamlit thin client, "Precision Noir"
+# UI notes: Streamlit thin client, "Obsidian Signal"
 
-Status: Phase 1 pages built (2026-12-07); review pages built (2026-12-11, decisions D1–D4).
+Status: Phase 1 pages built (2026-12-07); review pages built (2026-12-11, decisions D1–D4);
+visual redesign "Obsidian Signal" (2026-12-14), which replaced "Precision Noir".
 Decision record: TECH_STACK D-14 and [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md)
 (Option B). What is built overall: [CURRENT_STATUS.md](CURRENT_STATUS.md).
 
@@ -9,15 +10,15 @@ Decision record: TECH_STACK D-14 and [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAML
 | Page | Route | Source |
 |---|---|---|
 | Landing and sign-in | `/` while signed out | `views.landing` |
-| Repositories (installations, access check time, repository table) | `/` | `views.repositories_view` |
-| Open pull requests | `/?repo=<id>` | `views.pulls_view` |
+| Repositories (installations, access check time, search, rows, table view) | `/` | `views.repositories_view` |
+| Open pull requests (search, state filter, rows, table view) | `/?repo=<id>` | `views.pulls_view` |
 | Pull request detail (scope, coverage bar, changed files) | `/?repo=<id>&pr=<n>` | `views.pull_view` |
 | Sample pull request (fixture, diff, Start review) | `/?view=sample` | `review_views.sample_view` |
 | Review progress (stepper from real events, scanners, toolchain, event log, not checked) | `/?view=review&audit=<id>` | `review_views.review_view` |
-| Findings (filter, table, evidence, sources, reason, rule trace) | `/?view=findings&audit=<id>` | `review_views.findings_view` |
+| Findings (filters, search, list beside the investigation panel) | `/?view=findings&audit=<id>&finding=<id>` | `review_views.findings_view` |
 | Export (JSON and Markdown downloads, Markdown shown as source) | `/?view=export&audit=<id>` | `review_views.export_view` |
 | Dashboard (the user's reviews) | `/?view=dashboard` | `review_views.dashboard_view` |
-| Evaluation (no runs, no metrics) | `/?view=evaluation` | `views.evaluation_view` |
+| Evaluation (readiness, planned comparison; no runs, no metrics) | `/?view=evaluation` | `views.evaluation_view` |
 
 Navigation lives in the URL, so pages can be bookmarked and the back button works. Bad
 `repo`/`pr` values show "This link is not valid" and the API is not called. Without
@@ -48,11 +49,17 @@ ZIP upload is deferred (not approved; see the proposal).
 
 ## Components (`src/prism_ui/components.py`)
 
-Badge, stat card, coverage bar, section header, notice, top bar, hero, verdict badge,
-verdict legend, pipeline stepper (including a "Done with gaps" state). Rules they follow:
+Badge, metrics strip, coverage bar, verdict bar, severity bars, page and section headers,
+notice, empty state, hero and product flow, verdict badge and legend, pipeline stepper
+(including a "Done with gaps" state), clickable row, evidence band. Rules they follow:
 
 - Every state has an icon and a text label as well as a colour (✓ ok, ! warning, ✕ danger,
   ◆ info, ○ neutral, ◌ not covered).
+- A clickable row is an invisible button stretched over plain text. Its accessible name is only
+  "Open <kind> <number>", so repository and scanner text never reaches a Markdown label. Each
+  list also has a sortable table under "Table view".
+- "About this kind of finding" is general guidance written for PRISM (`guidance.py`), keyed by
+  category. The page says so, and it is never presented as scanner output or as a fix.
 - A missing value is shown as "—" with "Unavailable: reason", never as 0.
 - A coverage bar never hides missing data. The part GitHub did not return is labelled
   "Not covered" with its count. Covered segments have at least 3:1 contrast against the
@@ -96,8 +103,9 @@ verdict legend, pipeline stepper (including a "Done with gaps" state). Rules the
 ## Motion: what Streamlit can and cannot do
 
 - Every interaction reruns the script and rebuilds the elements, so CSS entrance animations
-  replay on each rerun. PRISM uses one short fade/rise (`prism-rise`, 180 ms) and nothing
-  that loops.
+  replay on each rerun. PRISM uses one short rise (`prism-rise`). It moves but never fades, so
+  text stays readable where animations are paused (a test checks this). The only loop is the
+  pulse on a stage that is running.
 - `st.html` runs no JavaScript, so there are no JS-driven transitions, scroll effects or
   page transitions. Getting them would need a custom component (an iframe with its own
   JS). That is out of scope because it widens the attack surface.
@@ -107,10 +115,12 @@ verdict legend, pipeline stepper (including a "Done with gaps" state). Rules the
 
 ## Accessibility
 
-- Keyboard: Streamlit's widgets are keyboard-operable; `:focus-visible` shows a cyan outline.
+- Keyboard: Streamlit's widgets are keyboard-operable; `:focus-visible` shows an indigo outline,
+  drawn around the whole row for clickable rows.
 - The coverage bar has `role="img"` and an `aria-label` that lists every count, including
   "Not covered".
-- Responsive rules for narrow screens are in `styles.css`. Checked at 800 px and 1440 px wide.
+- Responsive rules for narrow screens are in `styles.css`. Checked in demo mode at
+  390, 768, 820, 1280 and 1440 px wide (2026-12-14).
 
 ## Running
 

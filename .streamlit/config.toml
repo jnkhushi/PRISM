@@ -18,10 +18,19 @@ showErrorDetails = "none"
 showSidebarNavigation = false
 
 [theme]
+# "Obsidian Signal". The first four colours mirror tokens in src/prism_ui/static/styles.css
+# (tests/test_ui_theme.py checks they match). Fonts are system stacks: nothing is downloaded.
 base = "dark"
-primaryColor = "#22D3EE"
-backgroundColor = "#0A0B0D"
-secondaryBackgroundColor = "#111317"
-textColor = "#E8EAED"
-borderColor = "#23262D"
-codeFont = "monospace"
+primaryColor = "#9D9AFF"
+backgroundColor = "#0A0B0F"
+secondaryBackgroundColor = "#111318"
+textColor = "#ECEDF1"
+borderColor = "#20242E"
+font = "'Segoe UI Variable Text', 'SF Pro Text', Inter, system-ui, sans-serif"
+codeFont = "'Cascadia Code', 'JetBrains Mono', 'SF Mono', Consolas, 'Source Code Pro', monospace"
+baseFontSize = 14
+baseRadius = "6px"
+codeFontSize = "0.9rem"
+codeBackgroundColor = "#0D0F14"
+dataframeBorderColor = "#20242E"
+dataframeHeaderBackgroundColor = "#111318"

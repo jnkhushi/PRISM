@@ -1,4 +1,4 @@
-"""Precision Noir: injects the single stylesheet once per page run."""
+"""Obsidian Signal: injects the single stylesheet once per page run."""
 
 from functools import lru_cache
 from pathlib import Path

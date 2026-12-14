@@ -62,7 +62,7 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | Language and packaging | Python 3.14, uv |
 | API | FastAPI, httpx, PyJWT, `cryptography` (AES-256-GCM) |
 | Data | PostgreSQL 16 (Docker), SQLAlchemy 2, Alembic |
-| UI | Streamlit 1.68 with a custom dark theme ("Precision Noir") |
+| UI | Streamlit 1.68 with a custom dark theme ("Obsidian Signal") |
 | Quality | pytest, ruff, mypy, pre-commit |
 | Scanners | Docker image `prism-scanners:0.1.0`: Bandit 1.9.4 (hash-pinned), Opengrep 2.1.0 with PRISM's own rules, Gitleaks 8.30.1 (checksummed) |
 | Planned | OSV-Scanner; structured LLM agents (opt-in, after O3) |
@@ -130,7 +130,7 @@ All screenshots were captured from the running application in demo mode. Reposit
 | | |
 |---|---|
 | ![Sample pull request](docs/screenshots/11-sample-pr.jpg) **Sample pull request (fixture)** | ![Review progress](docs/screenshots/06-review-progress.jpg) **Review progress from real pipeline events** |
-| ![Findings](docs/screenshots/07-findings.jpg) **Findings after evidence check, dedupe and verdicts** | ![Finding detail](docs/screenshots/12-finding-detail.jpg) **Finding detail: reason, rule trace, redacted evidence** |
+| ![Findings](docs/screenshots/07-findings.jpg) **Findings after evidence check, dedupe and verdicts** | ![Finding detail](docs/screenshots/12-finding-detail.jpg) **Finding detail: reason, exact lines, what was checked** |
 | ![Export](docs/screenshots/09-export.jpg) **JSON and Markdown export** | ![Open pull requests](docs/screenshots/03-pull-requests.jpg) **Open pull requests (fictional)** |
 | ![Dashboard](docs/screenshots/05-dashboard.jpg) **Dashboard** | ![Evaluation](docs/screenshots/08-evaluation.jpg) **Evaluation (no runs, no metrics)** |
 | ![Repositories](docs/screenshots/02-repositories.jpg) **Repositories** | ![Pull request detail](docs/screenshots/04-pull-request.jpg) **Pull request detail and audit scope** |
