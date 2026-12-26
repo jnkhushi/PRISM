@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 import pytest
 import streamlit as st
+from streamlit.runtime.state.query_params import QueryParams
 from streamlit.testing.v1 import AppTest
 from ui_fake import COOKIE, REPO_ID, FakePrismApi, pull_detail
 
@@ -205,7 +206,7 @@ def test_landing_explains_product_workflow_and_limits(
         assert label in html
     assert "needs a PRISM server with a registered GitHub App" in html
     assert "No AI model runs today." in html
-    assert "Not built yet: AI investigation, dependency scanning and evaluation." in html
+    assert "Not built yet: AI investigation and dependency scanning." in html
     assert "DEMO DATA" not in html
 
 
@@ -251,22 +252,26 @@ def test_review_pages_without_reviews_are_honest(no_audits: FakePrismApi, view: 
     assert "No review has run yet" in html
     assert "Open the sample pull request" in [b.label for b in at.button]
     # Only the user and the review list were asked for: nothing was started or invented.
-    assert set(no_audits.paths()) == {"GET /api/me", "GET /api/audits"}
+    expected = {"GET /api/me", "GET /api/audits"}
+    if view == "dashboard":  # the first-steps checklist shows what is really done
+        expected |= {"GET /api/installations", "GET /api/workspaces"}
+    assert set(no_audits.paths()) == expected
 
 
-def test_evaluation_shows_no_metrics_and_calls_no_api(fake: FakePrismApi) -> None:
+def test_evaluation_states_its_limits_and_calls_no_api(fake: FakePrismApi) -> None:
     html = _html(_run(view="evaluation"))
-    assert "No evaluation runs" in html
-    assert "Phase 7" in html
-    assert "precision:" not in html.lower()
+    assert "written by PRISM" in html and "do not predict accuracy" in html
+    assert "1 of 5" in html and "Known weak spots" in html  # the bad result is on the page too
     assert fake.paths() == ["GET /api/me"]
 
 
 def test_dashboard_shows_unavailable_not_zero(no_audits: FakePrismApi) -> None:
     at = _run(view="dashboard")
     html = _html(at)
-    assert html.count("Unavailable: no review has run yet") == 3
-    assert 'class="prism-stat-value">0<' not in html
+    assert "Unavailable:<br>no review has run yet" in html
+    assert html.count("<b>—</b>") == 4  # no verdict shows a number, not even 0
+    assert "<b>0</b>" not in html
+    assert "prism-spec is-dark" in html
     status = list(at.dataframe[-1].value["Status"])
     assert status[-1] == "Not integrated (planned)"  # OSV-Scanner is not claimed
 
@@ -408,3 +413,37 @@ def test_demo_contains_no_findings_or_metrics() -> None:
     source = (ROOT / "src" / "prism_ui" / "demo.py").read_text(encoding="utf-8")
     for word in ('finding"', "severity", "precision", "recall", "VERIFIED"):
         assert word not in source
+
+
+def test_logo_leads_to_the_landing_page_and_back(fake: FakePrismApi) -> None:
+    for view in ("dashboard", "repositories", "team", "billing", "settings", "help"):
+        at = _run(view=view)
+        at.button(key="nav-home").click().run()
+        assert not at.exception
+        assert "home" in at.query_params["view"]
+        labels = [b.label for b in at.button]
+        assert "Open the dashboard" in labels and "Sign out" not in labels
+    next(b for b in at.button if b.label == "Open the dashboard").click().run()
+    assert "dashboard" in at.query_params["view"]
+    assert "Sign out" in [b.label for b in at.button]
+
+
+def test_each_page_change_is_one_step_in_the_browser_history(
+    fake: FakePrismApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Back must return to the previous page, not to an address set on the way."""
+    at = _run(view="dashboard")
+    sent: list[dict[str, Any]] = []
+    send = QueryParams._send_query_param_msg
+
+    def record(params: QueryParams) -> None:
+        sent.append(dict(params._query_params))
+        send(params)
+
+    monkeypatch.setattr(QueryParams, "_send_query_param_msg", record)
+    next(b for b in at.button if b.label == "Team").click().run()
+    assert sent == [{"view": "team"}]
+    next(b for b in at.button if b.label == "Team").click().run()  # already there
+    assert len(sent) == 1
+    at.button(key="nav-home").click().run()
+    assert sent[1:] == [{"view": "home"}]

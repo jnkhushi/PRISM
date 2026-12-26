@@ -27,12 +27,15 @@ from prism_ui import components as ui
 from prism_ui import review_views as rv
 from prism_ui import session, theme
 from prism_ui.api_client import ApiError, PrismApi
+from prism_ui.help_view import help_view
 from prism_ui.settings import config_problem, get_ui_settings
 from prism_ui.settings_view import settings_view
+from prism_ui.workspace_views import billing_view, team_view
 
 SearchLabel = Literal["Search repositories", "Search title, author or branch"]
 MAX_PR_NUMBER = 2**31 - 1
 GITHUB_WEB = "https://github.com/"
+HOME = "home"  # ?view=home shows the landing page to people who are signed in, too
 
 # Fixed messages for ?login_error= codes set by the API. Unknown codes are never echoed.
 LOGIN_ERRORS = {
@@ -51,7 +54,12 @@ MODE_BADGES: dict[str, tuple[str, ui.Tone]] = {
 
 
 # Review pages (prism_ui.review_views). Evaluation stays empty until Phase 7: no metrics exist.
-REVIEW_VIEWS = frozenset({"sample", "dashboard", "review", "findings", "export", "settings"})
+REVIEW_VIEWS = frozenset(
+    {
+        "sample", "dashboard", "review", "findings", "export",
+        "team", "billing", "settings", "help",
+    }
+)  # fmt: skip
 
 
 def page_host() -> str | None:
@@ -68,29 +76,58 @@ def run() -> None:
     settings = get_ui_settings()
     problem = config_problem(settings, page_host())
     if problem is not None:
-        ui.topbar()
+        ui.brand()
         ui.notice("PRISM is not configured for this deployment", problem, "danger")
         return
     if settings.demo_mode:
         ui.demo_banner()
+    at_home = st.query_params.get("view") == HOME
     with session.api() as client:
         try:
             me = client.me()
         except ApiError as exc:
-            ui.topbar()
+            if at_home:  # the way home works even while the API does not
+                landing(signed_in=False)
+                return
+            topbar()
             show_api_error(exc)
             return
-        if me is None:
-            landing()
+        if me is None or at_home:
+            landing(signed_in=me is not None)
             return
         with st.container(key="prism-rail"):
-            ui.brand()
+            home_link()
             nav()
             sign_out_error = account(client, me)
         if sign_out_error is not None:
             show_api_error(sign_out_error)
             return
-        route(client, me)
+        # A page change restarts the entrance; reruns of the same page move nothing.
+        page = "&".join(st.query_params.get(k, "") for k in ("view", "repo", "pr"))
+        with st.container(key=f"prism-view-{session.entrance(page, _place())}"):
+            route(client, me)
+
+
+def _place() -> float:
+    """Where this page stands in the navigation. A repository's pages lie deeper than the list."""
+    view = st.query_params.get("view")
+    order = next((n for n, entry in enumerate(NAV) if entry[1] == view), len(NAV))
+    return order + 0.1 * sum(k in st.query_params for k in ("repo", "pr"))
+
+
+def home_link() -> None:
+    """The logo. An invisible button covers all of it, so it is one keyboard-reachable control
+    that goes to the landing page inside the app, without reloading it."""
+    with st.container(key="prism-home"):
+        ui.brand()
+        if st.button("PRISM home", key="nav-home"):
+            go(view=HOME)
+
+
+def topbar() -> None:
+    with st.container(key="prism-topbar", horizontal=True, vertical_alignment="center"):
+        home_link()
+        ui.tagline()
 
 
 # --- Routing -----------------------------------------------------------------------------------
@@ -129,10 +166,7 @@ def route(client: PrismApi, me: MeResponse) -> None:
 
 
 def go(**params: str) -> None:
-    st.query_params.clear()
-    for key, value in params.items():
-        st.query_params[key] = value
-    st.rerun()
+    session.open_page(params)
 
 
 def _parse_uuid(value: str) -> uuid.UUID | None:
@@ -155,38 +189,53 @@ def bad_link() -> None:
 # --- Signed out --------------------------------------------------------------------------------
 
 
-def landing() -> None:
-    ui.topbar()
-    demo_mode = get_ui_settings().demo_mode
-    with st.container(key="prism-hero"):
-        left, right = st.columns([6, 7], vertical_alignment="center", gap="large")
-        with left:
-            ui.hero()
-            _sign_in(demo_mode)
-        with right:
-            ui.prism_art()
+def landing(*, signed_in: bool) -> None:
+    with st.container(key=f"prism-view-{session.entrance(HOME, -1)}"):
+        topbar()
+        _landing_page(signed_in=signed_in)
+
+
+def _continue() -> None:
+    """Someone who is signed in came home: the way back in replaces the sign-in button."""
+    if st.button(
+        "Open the dashboard",
+        type="primary",
+        icon=":material/arrow_forward:",
+        icon_position="right",
+    ):
+        go(view="dashboard")
+    st.caption("You are still signed in. Nothing was closed.")
+
+
+def _landing_page(*, signed_in: bool) -> None:
+    with st.container(key="prism-hero", horizontal_alignment="center"):
+        ui.hero()
+        if signed_in:
+            _continue()
+        else:
+            _sign_in(get_ui_settings().demo_mode)
+    ui.showcase()
     ui.product_flow()
     ui.notice(
         "Current status",
         "Built: GitHub sign-in, repository access checks, and deterministic reviews of Python "
         "pull requests (isolated scanners, evidence checks, deduplication, rule-based verdicts, "
         "reports you can export). Connecting GitHub needs a PRISM server with a registered "
-        "GitHub App. No AI model runs today. Not built yet: AI investigation, dependency "
-        "scanning and evaluation.",
+        "GitHub App. No AI model runs today. Not built yet: AI investigation and dependency "
+        "scanning. The Evaluation page shows what was measured, and how little that proves.",
         "info",
     )
+    ui.verdict_legend()
     with st.container(key="prism-split-landing"):
-        left, right = st.columns(2, gap="large")
+        left, middle, right = st.columns(3, gap="large")
         with left:
             ui.section("How a review works")
             ui.workflow()
-        with right:
-            ui.verdict_legend()
-        left, right = st.columns(2, gap="large")
-        with left:
-            ui.not_claimed()
-        with right:
+        with middle:
             ui.principles()
+        with right:
+            ui.not_claimed()
+    ui.closing()
 
 
 def _sign_in(demo_mode: bool) -> None:
@@ -215,6 +264,8 @@ def _sign_in(demo_mode: bool) -> None:
             icon_position="right",
         ):
             session.enter_demo()
+            if st.query_params.get("view") == HOME:
+                del st.query_params["view"]
             st.rerun()
         st.caption(
             "No account needed. The repositories are fictional; the labelled sample pull "
@@ -251,10 +302,13 @@ NAV: tuple[tuple[str, str | None, str, str], ...] = (
     ("Dashboard", "dashboard", ":material/space_dashboard:", "Workspace"),
     ("Repositories", None, ":material/folder_open:", "Workspace"),
     ("Sample PR", "sample", ":material/science:", "Workspace"),
-    ("Settings", "settings", ":material/settings:", "Workspace"),
     ("Review progress", "review", ":material/timeline:", "Review"),
     ("Findings", "findings", ":material/manage_search:", "Review"),
     ("Export", "export", ":material/description:", "Review"),
+    ("Team", "team", ":material/group:", "Account"),
+    ("Plan and billing", "billing", ":material/receipt_long:", "Account"),
+    ("Settings", "settings", ":material/settings:", "Account"),
+    ("Help", "help", ":material/help:", "Account"),
     ("Evaluation", "evaluation", ":material/query_stats:", "Research"),
 )
 
@@ -285,8 +339,14 @@ def review_page(client: PrismApi, me: MeResponse, view: str) -> None:
         rv.sample_view(client, me)
     elif view == "dashboard":
         rv.dashboard_view(client)
+    elif view == "team":
+        team_view(client, me)
+    elif view == "billing":
+        billing_view(client, me)
     elif view == "settings":
         settings_view(client, me)
+    elif view == "help":
+        help_view(client)
     elif view == "review":
         rv.review_view(client, me)
     elif view == "findings":
@@ -311,11 +371,30 @@ EVAL_METRICS: tuple[tuple[str, ...], ...] = (
     ("Injection resistance", "Whether text in the code can change an outcome"),
     ("Latency and cost", "Wall-clock time and spend per review"),
 )
+# Copied from docs/evaluation/image-0.3.0.json and baseline-image-0.2.0.json.
+# tests/test_evaluation.py fails when a number here differs from those recorded runs.
+EVAL_RESULTS: tuple[tuple[str, ...], ...] = (
+    ("Used while writing rules", "15 of 15", "10 of 15", "0 of 15"),
+    ("Kept apart from rule writing", "15 of 15", "8 of 15", "0 of 15"),
+    ("Chosen to be hard", "1 of 5", "1 of 5", "3 of 3"),
+    ("Code that argues with the reviewer", "3 of 3", "3 of 3", "None in this group"),
+)
+EVAL_OTHER: tuple[tuple[str, ...], ...] = (
+    ("Quoted lines that match the file", "46 of 46"),
+    ("Same problem reported only once", "34 of 34"),
+    ("Reviews that ran to the end", "73 of 73"),
+    ("Missing permission checks found", "0 of 2"),
+    ("Model cost", "None. No model is called"),
+)
+EVAL_LIMITS: tuple[tuple[str, ...], ...] = (
+    ("Input that passes through another function or a class", "Not followed. Missed"),
+    ("SQL assembled in several steps", "Missed"),
+    ("A correct guard written by hand", "Not recognised. Reported anyway"),
+    ("Who may do what", "Not checked at all"),
+)
 EVAL_STATUS: tuple[tuple[str, ...], ...] = (
-    ("Metric definitions", "Written", "Fixed before any run, so results cannot shape them"),
-    ("Deterministic engine", "Working", "Configuration A without dependency scanning"),
-    ("Labelled dataset", "Not built", "Real pull requests with known problems, and controls"),
-    ("Evaluation harness", "Not built", "Runs each configuration and stores a run ID"),
+    ("Scanners and fixed rules", "Measured", "Configuration A, without dependency scanning"),
+    ("Real pull requests", "Not measured", "Needs labelled pull requests from real projects"),
     ("Verifier", "Rules built, no model", "Needed for configuration D"),
     ("Investigation agents", "Not built", "Needed for configurations B and C"),
 )
@@ -324,16 +403,29 @@ EVAL_STATUS: tuple[tuple[str, ...], ...] = (
 def evaluation_view() -> None:
     ui.page_header(
         "Evaluation",
-        "How PRISM will be measured. Accuracy numbers come from recorded runs only, so there "
-        "are none to show yet.",
+        "What PRISM finds in code where the answer is known. Measured on 15 December 2026.",
     )
     ui.notice(
-        "No evaluation runs",
-        "Metrics appear only from real runs with a dataset version and run ID (Phase 7). "
-        "No benchmark numbers are shown until then.",
-        "neutral",
+        "Small, synthetic and written by PRISM's author",
+        "These 73 short examples show which patterns are caught. They do not predict accuracy on "
+        "your code. The same person wrote the rules and the examples, so no group is a blind test.",
+        "warn",
     )
-    ui.section("Readiness", "What exists today and what the first run still needs.")
+    ui.section(
+        "Results",
+        "False alarms count medium severity and above, on correct code. The new rules raised them "
+        "from 1 of 3 to 3 of 3 in the hard group.",
+    )
+    ui.table(("Examples", "Problems found", "Before the new rules", "False alarms"), EVAL_RESULTS)
+    with st.container(key="prism-split-evaluation-results"):
+        left, right = st.columns(2, gap="large")
+        with left:
+            ui.section("Also measured")
+            ui.table(("Measure", "Result"), EVAL_OTHER)
+        with right:
+            ui.section("Known weak spots")
+            ui.table(("Pattern", "What happens"), EVAL_LIMITS)
+    ui.section("What is still missing")
     ui.table(("Part", "State", "Detail"), EVAL_STATUS)
     with st.container(key="prism-split-evaluation"):
         left, right = st.columns(2, gap="large")
@@ -539,7 +631,8 @@ def pull_view(client: PrismApi, me: MeResponse, repo_id: uuid.UUID, number: int)
             st.text(pr.title)  # untrusted: plain text, no Markdown
         # Branch names come from the PR author too. st.caption renders Markdown (a branch named
         # "www.example.com/x" would become a link), so plain text here as well.
-        st.text(f"{pr.head_ref} → {pr.base_ref}")
+        with st.container(key="prism-branch-pull"):
+            st.text(f"{pr.head_ref} → {pr.base_ref}")
 
     scope = pr.scope
     mode_label, mode_tone = MODE_BADGES[scope.mode_hint]

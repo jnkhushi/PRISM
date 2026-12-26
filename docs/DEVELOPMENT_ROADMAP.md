@@ -2,7 +2,7 @@
 
 Each phase ends with something that runs end-to-end and is testable. The build order matches the evaluation baselines: each phase adds one layer that the evaluation can measure (A → B → C → D).
 
-Effort estimates assume **one developer with basic Python, learning backend architecture, working part-time (~15–20 h/week) with Claude Code**. They are rough planning ranges, not commitments.
+Effort estimates assume **one developer working part-time (~15–20 h/week)**. They are rough planning ranges, not commitments.
 
 ---
 
@@ -49,13 +49,13 @@ gantt
 | Secret-scrubbing logging (`core/logging.py`) + tests | ✅ Done | Covers tracebacks and uvicorn logs |
 | FastAPI app, `/api/health`, `prism-api` entry point | ✅ Done | Verified by starting the server |
 | Alembic setup + empty baseline migration | ✅ Done | Applied to Postgres: revision `0330dfd49785 (head)` |
-| `docker-compose.yml` for Postgres (127.0.0.1 only) | ✅ Done | Postgres 16, healthy; data bind-mounted at `D:\PRISM\data\postgres` |
+| `docker-compose.yml` for Postgres (127.0.0.1 only) | ✅ Done | Postgres 16, healthy; data in a bind-mounted folder outside the image |
 | Hard budget guard (`core/budget.py`) + tests | ✅ Done | Provisional caps; wired to the ledger in P4 |
 | `PRISM_LLM_ENABLED` switch (default off) | ✅ Done | Enforced by the LLM client in P4 |
 | O2: pattern scanner | ✅ Closed | Opengrep; licence-checked or own rules |
-| O3: Anthropic data terms | ⏳ Pending your approval | [P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md) §O3 |
+| O3: AI provider data terms | ⏳ Open decision | [P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md) §O3 |
 | O1: budget caps | ⏳ Provisional | $0.10 / audit, $0.50 / user / day |
-| Dev tools on D: (Git 2.56.1, Node 26.14.0 LTS, Docker Desktop 4.101.0 per-user with WSL 2 data on D:) | ✅ Done | Verified from a fresh shell; Docker ran `hello-world` |
+| Dev tools (Git 2.56.1, Node 26.14.0 LTS, Docker Desktop 4.101.0 with WSL 2) | ✅ Done | Verified from a fresh shell; Docker ran `hello-world` |
 | Git repository + first commit | ✅ Done | Branch `main` |
 | pre-commit hooks | ✅ Done | pre-commit-hooks v6.0.0 + local ruff/mypy hooks |
 | Vite + React + TypeScript frontend | ✅ Done | create-vite 9.4.0 starter; one status page that calls `/api/health` through the Vite proxy. No product UI yet (Phase 1). |
@@ -79,16 +79,16 @@ gantt
 | Log scrubber: stateless `ghs_<APP_ID>_<JWT>` tokens and bare JWTs | ✅ Done | Format introduced by GitHub in April 2026 |
 | Identity tables + migration `f76533b05407` | ✅ Done | users, installations, repositories, repo_access. Applied to the dev database. |
 | `repo_access` authorization + negative tests (`prism/api/authz.py`) | ✅ Done | 26 Postgres-backed tests |
-| Register the GitHub App | ⛔ Blocked: needs your GitHub account | Read-only permissions (D-04) |
+| Register the GitHub App | ⛔ Blocked: needs the GitHub App to be registered | Read-only permissions (D-04) |
 | User sign-in (OAuth + PKCE), sessions, CSRF, `/api/me`, sign-out | ✅ Done (tested against a simulated GitHub) | Migration `8d432233f12c`: sessions, github_user_tokens (AES-256-GCM), oauth_login_states, audit_log. Live API checked: `/api/me` 401, login 503 until the App is registered. |
 | GitHub user-token refresh (8 h expiry) | ✅ Done (simulated GitHub) | Row locked during refresh because GitHub refresh tokens are single use; any failure → `401 reauth-required` |
 | GitHub read client (`prism/github/rest.py`) | ✅ Done (simulated GitHub) | Pagination limited to the API host; strict repo-name and SHA validation; rate limits mapped |
 | Access sync + `/api/installations`, `/api/repositories`, `/api/repositories/{id}/pulls[/{number}]` | ✅ Done (simulated GitHub) | Revoked repos removed on sync; stale cache re-checked; every denial is 404; PR scope assessment (NFR-PERF-3, FR-PR-3) |
-| UI pages (Streamlit: sign-in → installations → repos → PRs → PR detail) | ✅ Done (fake API in tests; simulated GitHub in a browser check) | `src/prism_ui/`, Obsidian Signal theme (redesigned 2026-12-14). 29 AppTest view tests, 19 API-client tests, static boundary rules (NFR-SEC-9) and WCAG AA contrast computed from the CSS. Not yet used with a real GitHub sign-in. See `docs/UI_NOTES.md`. |
+| UI pages (Streamlit: sign-in → installations → repos → PRs → PR detail) | ✅ Done (fake API in tests; simulated GitHub in a browser check) | `src/prism_ui/`, "Violet Refraction" theme (redesigned 2026-12-25). 29 AppTest view tests, 19 API-client tests, static boundary rules (NFR-SEC-9) and WCAG AA contrast computed from the CSS. Not yet used with a real GitHub sign-in. See `docs/UI_NOTES.md`. |
 | Concurrent access syncs | ✅ Fixed | Found during the UI check: two first-time syncs at once hit a unique violation (HTTP 500). Sync now uses Postgres upserts; regression test runs two real transactions. |
 | Remove React scaffold | ✅ Done | Recoverable from commit `e74619f` (`frontend/`); removed in `969bdc4` |
 | Product polish: landing flow, later-phase pages (honest unavailable states), verdict display mapping, labelled demo mode, production URL guard, `/api/health/ready` | ✅ Done (tested) | Pulled forward from the 2026-12-07 completion directive. Pages only; no Phase 2+ backend was built. |
-| Community Cloud demo deployment | ⛔ Blocked: needs your GitHub repo and Streamlit account | Files ready; steps in `docs/DEPLOYMENT.md` |
+| Community Cloud demo deployment | Done: running on Streamlit Community Cloud | Files ready; steps in `docs/DEPLOYMENT.md` |
 
 ### P2 — Scanner pipeline = Baseline A (2–3 weeks)
 - Job queue (Postgres, leases, reaper), worker process, audit state machine, SSE events.
@@ -213,28 +213,28 @@ Working: the deterministic evidence gate, verdict rules (D3) with a rule trace, 
 | R2 | LLM safety refusals on security-analysis prompts (e.g. `cyber` classifier) | Medium | Medium | Refusal is a handled status; fallback option enabled; measure refusal rate in eval; neutral, defensive task framing |
 | R3 | Context builder misses cross-file flows in dynamic Python | High | Medium | On-demand tools; honest `UNCERTAIN`; coverage notes |
 | R4 | Evaluation dataset too small/noisy for significance | Medium | High | Start collection early (can run in parallel from P3); CIs; disclose |
-| R5 | Cost per PR too high | Medium | Medium | Budgets, caching, candidate caps, effort tuning; measure first, then tier models if you approve |
+| R5 | Cost per PR too high | Medium | Medium | Budgets, caching, candidate caps, effort tuning; measure first, then tier models if the evaluation justifies it |
 | R6 | Not enough permissively licensed Python rules for Opengrep | Medium | Medium | Write a PRISM-owned rule pack for the MVP focus classes; Bandit covers Python meanwhile (registry-rule licence risk removed by D-08) |
 | R7 | Docker Desktop/WSL2 friction on Windows | Medium | Low–Medium | Document setup; scanners-only container keeps host simple |
 | R8 | Prompt injection suppresses MEDIUM/LOW LLM-only findings | Medium | Medium | Measured in eval; scanner floor; injection signal |
 | R9 | Scope creep (it's a big system) | High | High | Phase exits; exclusions list; scanners-only product is a valid fallback deliverable |
 | R10 | GitHub API limits (missing patches, file-list caps, rate limits) | Medium | Low | Computed-diff fallback; PR size limits; backoff |
 
-## 7. Decisions that require your approval
+## 7. Architecture decisions
 
 | # | Decision | Recommendation |
 |---|---|---|
 | 1 | Docker Desktop (WSL2) as a hard dev requirement (scanner sandbox, Postgres) | Approve |
 | 2 | Explicit Python orchestration instead of LangGraph (D-03) | Approve |
 | 3 | Postgres-backed job queue, no Redis/Celery (D-06) | Approve |
-| 4 | LLM provider = Anthropic; model = Claude Opus 5.5 for all agents initially; whether to try cheaper models (Sonnet/Haiku 5.5) for narrow agents after measurement (D-13) | Your call on tiering |
-| 5 | Default per-audit budget cap (USD) and per-user daily cap | Need a number from you |
+| 4 | LLM provider = Anthropic; model = Claude Opus 5.5 for all agents initially; whether to try cheaper models (Sonnet/Haiku 5.5) for narrow agents after measurement (D-13) | No tiering until measured |
+| 5 | Default per-audit budget cap (USD) and per-user daily cap | See O1 |
 | 6 | Policy for sending customer source code to an external LLM provider (per-repo opt-in as designed) | Approve |
 | 7 | Publishing to GitHub: V1 (recommended) or MVP; single App with `Pull requests: write` vs separate Reader/Publisher Apps (D-04) | V1, single App |
 | 8 | Pattern-scanner engine and rule sources (D-08) | **Decided: Opengrep**, licence-checked or own rules |
-| 9 | Deployment target: single Linux VM + Docker Compose (D-18) | Approve; you choose the provider |
+| 9 | Deployment target: single Linux VM + Docker Compose (D-18) | Approve; provider is O4 |
 | 10 | Retention defaults: snapshots deleted immediately, LLM payloads 30 days, audit log 1 year | Approve or adjust |
-| 11 | Evaluation dataset sources and who labels (one labeller ⇒ disclosed limitation) | Your call |
+| 11 | Evaluation dataset sources and who labels (one labeller ⇒ disclosed limitation) | See O5 |
 | 12 | UI framework: React SPA → Streamlit thin client over the API (D-14) | **Approved 2026-12-07 (Option B)**; ZIP upload deferred |
 | 12 | Python-only scope for MVP LLM analysis | Approve |
 
@@ -244,8 +244,8 @@ Working: the deterministic evidence gate, verdict rules (D3) with a rule trace, 
 
 | # | Item | Owner | Closes in |
 |---|---|---|---|
-| O1 | Per-audit USD budget cap and per-user daily cap (#5). **PROVISIONAL: $0.10 per audit, $0.50 per user per day.** These are hard limits and are never raised without your explicit approval. Final values are due before real audits. | You | Before P4 |
-| O2 | Pattern-scanner engine and rules (#8). **CLOSED 2026-12-07: Opengrep** with licence-checked or PRISM-owned rules; no Semgrep registry rules (see D-08) | Claude (research), you (decide) | Closed |
-| O3 | Anthropic API data terms for sending repository code (#6). **PENDING APPROVAL.** Documented with official sources, checked 2026-12-07 ([P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md) §O3). Until approved, no real private-repository code goes to any LLM API, and **P4 cannot start**. | Claude (research), you (approve) | Before P4 |
-| O4 | VM hosting provider (#9) | You | P8 |
-| O5 | Evaluation dataset sources and labeller(s) (#11) | You | P7 (start collection from P3) |
+| O1 | Per-audit USD budget cap and per-user daily cap (#5). **PROVISIONAL: $0.10 per audit, $0.50 per user per day.** These are hard limits and are never raised without an explicit decision. Final values are due before real audits. | Maintainer | Before P4 |
+| O2 | Pattern-scanner engine and rules (#8). **CLOSED 2026-12-07: Opengrep** with licence-checked or PRISM-owned rules; no Semgrep registry rules (see D-08) | Maintainer | Closed |
+| O3 | Anthropic API data terms for sending repository code (#6). **PENDING APPROVAL.** Documented with official sources, checked 2026-12-07 ([P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md) §O3). Until approved, no real private-repository code goes to any LLM API, and **P4 cannot start**. | Maintainer | Before P4 |
+| O4 | VM hosting provider (#9) | Maintainer | P8 |
+| O5 | Evaluation dataset sources and labeller(s) (#11) | Maintainer | P7 (start collection from P3) |

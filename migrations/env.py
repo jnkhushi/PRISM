@@ -8,12 +8,13 @@ migrate a separate test database without touching settings.
 """
 
 from alembic import context
-from sqlalchemy import create_engine, pool
+from sqlalchemy import pool
 
 import prism.db.models  # noqa: F401  (registers the tables on Base.metadata)
 from prism.core.config import get_settings
 from prism.core.logging import configure_logging
 from prism.db.base import Base
+from prism.db.engine import make_engine
 
 target_metadata = Base.metadata
 
@@ -43,7 +44,7 @@ def run_migrations_online() -> None:
 
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
-    engine = create_engine(settings.database_url.get_secret_value(), poolclass=pool.NullPool)
+    engine = make_engine(settings.database_url.get_secret_value(), poolclass=pool.NullPool)
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():

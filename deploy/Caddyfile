@@ -16,6 +16,13 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
 	}
+	# GitHub's installation events list every repository. Signatures are checked by the API.
+	handle /api/webhooks/* {
+		request_body {
+			max_size 5MB
+		}
+		reverse_proxy api:8000
+	}
 	handle /api/* {
 		request_body {
 			max_size 64KB

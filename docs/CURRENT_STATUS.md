@@ -1,8 +1,23 @@
 # Current status
 
-Updated 2026-12-14. This page records what is built, what is partial, and where the code
+Updated 2026-12-15. This page records what is built, what is partial, and where the code
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
+
+## Milestone: teams, plans, webhooks and measurement (2026-12-15)
+
+The right-hand column says what has not been proven.
+
+| Area | Built | Not proven |
+|---|---|---|
+| Teams | Owner, admin and member roles; removal; activity history | – |
+| GitHub webhooks | Signed; repeats and late ones are harmless; an hourly check as backup | Real GitHub |
+| Plans and billing | Monthly limits, invoices by hand, online payments through Dodo Payments in test mode | Any real call to Dodo |
+| Screens | First steps, Team, Plan and billing, account security, Help | Real customers |
+| Scanner rules | 8 new PRISM rules, 5 of them follow request data inside a function | Real pull requests |
+| Evaluation | 73 labelled examples and recorded runs: [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md) | Real repositories |
+| Database | API and worker have limited logins; customers are separated by row-level security | – |
+| Monitoring | Request IDs, stuck-queue alarm, `prism-admin check` | An outside alert service |
 
 ## Milestone: reviews of GitHub pull requests (2026-12-14)
 
@@ -18,14 +33,14 @@ or been installed on, the real GitHub**, because no GitHub App is registered.
 | Operations | `prism-admin`, JSON logs, worker health, production containers, backup and restore | Tests and one local rehearsal |
 | Verifier rules | The provider-independent half: evidence pack, answer checks, spending ledger, consent | Tests with fake answers. **No model is connected and the worker cannot call one.** |
 
-Deviations from the approved design, for the owner to confirm:
+Deviations from the approved design, still to be confirmed:
 
 | Document | Design | Implemented | Why |
 |---|---|---|---|
 | SYSTEM_ARCHITECTURE §3 | Download a tarball of the repository | Fetch only the files the pull request changes, by Git object ID | Less customer code is copied, and there is no archive to attack. Cost: scanners do not see unchanged files. |
 | REQUIREMENTS §2.6 | Findings kept until the user deletes them | 90 days by default, set per workspace | Holding less customer data is safer |
 | DATA_MODEL | No tenant concept | `workspaces` table; reviews belong to it | Needed for limits, deletion and offboarding |
-| Roadmap proposal 3.4 | Database row-level security | Not built; one query helper enforces access | Recommended before two companies share one server |
+| Roadmap proposal 3.4 | Database row-level security | Built on 2026-12-15, per workspace. Repository access inside a workspace is still checked by code | – |
 
 ## Milestone: deterministic review slice (approved decisions D1–D4, 2026-12-11)
 
@@ -64,7 +79,7 @@ with the workspace mounted at `/scan/src:ro` (one level below Gitleaks' target, 
 always obeys a `.gitleaksignore` in the folder it scans). The worker kills the container on timeout and deletes
 the workspace afterwards. Each tool also has a 60-second timeout inside the container.
 
-Image `prism-scanners:0.2.0`:
+Image `prism-scanners:0.3.0`:
 
 | Component | Version | Pinning |
 |---|---|---|
@@ -72,7 +87,7 @@ Image `prism-scanners:0.2.0`:
 | Bandit | 1.9.4 | `pip install --require-hashes` |
 | Opengrep | 2.1.0 | `ADD --checksum=sha256:…` (the release publishes no checksum file; the hash was computed when the binary was first downloaded) |
 | Gitleaks | 8.30.1 | `ADD --checksum=sha256:…` from the release's checksum list |
-| Rules | `scanners-image/rules/prism-python.yml` | PRISM-owned, MIT. No Semgrep registry rules. |
+| Rules | `scanners-image/rules/` | PRISM-owned, MIT. No Semgrep registry rules. |
 
 ### API (decision D4)
 
@@ -109,11 +124,13 @@ known way to silence a scanner, folders the tools skip by default, and planted s
 reach no output. Another test checks the image agrees with the recording. These are skipped where
 the image is not built, so **run them after any scanner version change**.
 
-PRISM publishes no accuracy, precision or recall figures. None have been measured.
+Measured results on synthetic examples, with their limits, are in
+[EVALUATION_RESULTS.md](EVALUATION_RESULTS.md). Accuracy on real pull requests has not been measured.
 
 ## Still blocked or not built
 
-- **GitHub App registration** (needs the maintainer's GitHub account). The code for sign-in and reviews is built; nothing can prove it against real GitHub until then.
+- **GitHub App registration** (needs the maintainer's GitHub account). The code for sign-in and reviews is built; nothing can prove it against real GitHub until then. `prism-github-check` is ready for that
+  first contact ([GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
 - **O3** (sending code to an LLM provider). It blocks Phases 4–6 agents.
 - **Self-hosted deployment** (no VM yet). The containers and runbook are ready and were rehearsed locally.
-- OSV-Scanner, base-commit scanning, full DiffMap and AST context, triage, a connected AI verifier and evaluation.
+- OSV-Scanner, base-commit scanning, full DiffMap and AST context, triage, a connected AI verifier and evaluation on real pull requests.

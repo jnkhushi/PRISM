@@ -22,7 +22,6 @@ x-app: &app
 x-api-env: &api-env
   PRISM_ENVIRONMENT: production
   PRISM_LOG_FORMAT: json
-  PRISM_DATABASE_URL: postgresql+psycopg://prism:${PRISM_POSTGRES_PASSWORD:?}@postgres:5432/prism
   PRISM_GITHUB_APP_CLIENT_ID: ${PRISM_GITHUB_APP_CLIENT_ID:?}
   PRISM_GITHUB_APP_SLUG: ${PRISM_GITHUB_APP_SLUG:?}
   PRISM_TOKEN_ENCRYPTION_KEY: ${PRISM_TOKEN_ENCRYPTION_KEY:?}
@@ -32,6 +31,17 @@ x-api-env: &api-env
   PRISM_GITHUB_APP_CLIENT_SECRET: ${PRISM_GITHUB_APP_CLIENT_SECRET:?}
   PRISM_GITHUB_OAUTH_REDIRECT_URL: https://${PRISM_DOMAIN:?}/api/auth/github/callback
   PRISM_UI_BASE_URL: https://${PRISM_DOMAIN:?}
+  PRISM_GITHUB_WEBHOOK_SECRET: ${PRISM_GITHUB_WEBHOOK_SECRET:-}
+  PRISM_SUPPORT_EMAIL: ${PRISM_SUPPORT_EMAIL:-}
+  # Payments: off until all of these are set (docs/BILLING.md).
+  PRISM_BILLING_PROVIDER: ${PRISM_BILLING_PROVIDER:-none}
+  PRISM_BILLING_LIVE_APPROVED: ${PRISM_BILLING_LIVE_APPROVED:-false}
+  PRISM_BILLING_API_KEY: ${PRISM_BILLING_API_KEY:-}
+  PRISM_BILLING_WEBHOOK_SECRET: ${PRISM_BILLING_WEBHOOK_SECRET:-}
+  PRISM_BILLING_PRODUCT_TEAM: ${PRISM_BILLING_PRODUCT_TEAM:-}
+  PRISM_BILLING_PRODUCT_GROWTH: ${PRISM_BILLING_PRODUCT_GROWTH:-}
+  PRISM_BILLING_PRICE_TEAM: ${PRISM_BILLING_PRICE_TEAM:-}
+  PRISM_BILLING_PRICE_GROWTH: ${PRISM_BILLING_PRICE_GROWTH:-}
 
 services:
   caddy:
@@ -83,6 +93,11 @@ services:
     command: prism-api
     environment:
       <<: *api-env
+      # A database login that only sees the signed-in person's workspaces.
+      PRISM_DATABASE_URL: postgresql+psycopg://prism_api:${PRISM_POSTGRES_API_PASSWORD:?}@postgres:5432/prism
+      # The API must know that reviews are possible, but never gets the App's private key.
+      # The worker checks the key when it starts, and stops if it cannot use it.
+      PRISM_GITHUB_APP_KEY_ON_WORKER: "true"
       PRISM_API_HOST: 0.0.0.0
       # Believe the client address only when it comes from Caddy.
       PRISM_FORWARDED_ALLOW_IPS: 172.30.10.250
@@ -105,9 +120,10 @@ services:
     command: prism-worker
     environment:
       <<: *api-env
+      PRISM_DATABASE_URL: postgresql+psycopg://prism_worker:${PRISM_POSTGRES_WORKER_PASSWORD:?}@postgres:5432/prism
       PRISM_GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_key
       PRISM_SCANNER_MODE: docker
-      PRISM_SCANNER_IMAGE: prism-scanners:0.2.0
+      PRISM_SCANNER_IMAGE: prism-scanners:0.3.0
       PRISM_WORKSPACE_DIR: ${PRISM_WORKSPACE_DIR:-/var/lib/prism/workspaces}
       DOCKER_CONFIG: /tmp/docker
     secrets: [github_app_key]
@@ -127,16 +143,23 @@ services:
 
   migrate:
     <<: *app
-    command: alembic upgrade head
+    # Also used for operator commands:  docker compose ... run --rm migrate prism-admin check
+    command: sh -c "alembic upgrade head && prism-admin db-logins"
     restart: "no"
     environment:
       <<: *api-env
+      # The only service that signs in as the owner of the tables.
+      PRISM_DATABASE_URL: postgresql+psycopg://prism:${PRISM_POSTGRES_PASSWORD:?}@postgres:5432/prism
+      PRISM_POSTGRES_API_PASSWORD: ${PRISM_POSTGRES_API_PASSWORD:?}
+      PRISM_POSTGRES_WORKER_PASSWORD: ${PRISM_POSTGRES_WORKER_PASSWORD:?}
     networks: [data]
     depends_on:
       postgres: { condition: service_healthy }
 
   postgres:
     image: postgres:16
+    # Without this, the log quotes every row the database refuses, and a row can hold code.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     restart: unless-stopped
     environment:
       POSTGRES_DB: prism

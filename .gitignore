@@ -17,6 +17,22 @@ deploy/production.env
 *.log
 data/
 
+# Private business and unreviewed legal documents. Keep them outside this repository; these
+# rules only catch a copy that ends up here by accident.
+private/
+docs/legal/
+CUSTOMER_PLAYBOOK.*
+DESIGN_PARTNER_PILOT.*
+FIRST_CUSTOMER_ROADMAP.*
+SAAS_READINESS_ASSESSMENT.*
+SAAS_EXECUTION_LOG.*
+DATA_PROCESSING_DRAFT.*
+PRIVACY_POLICY_DRAFT.*
+TERMS_OF_SERVICE_DRAFT.*
+
+# Local tool settings
+.claude/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -33,9 +49,6 @@ node_modules/
 
 # Audit workspaces (repository snapshots must never be committed)
 workspaces/
-
-# Claude Code local (per-user) settings
-.claude/settings.local.json
 
 # OS / editors
 .DS_Store

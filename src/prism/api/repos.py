@@ -15,7 +15,12 @@ from fastapi import APIRouter, Depends, Path
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from prism.api.authz import REPO_ACCESS_TTL, AccessDecision, check_repo_access
+from prism.api.authz import (
+    REPO_ACCESS_TTL,
+    AccessDecision,
+    active_member_of,
+    check_repo_access,
+)
 from prism.api.deps import AuthDep, AuthKeysDep, DbDep, GitHubHttpDep, SettingsDep
 from prism.api.github_access import ReauthRequiredError, sync_user_access, user_access_token
 from prism.api.problems import ProblemError
@@ -32,7 +37,7 @@ from prism.api.schemas import (
 )
 from prism.api.sessions import utcnow
 from prism.core.config import Settings
-from prism.db.models import Installation, RepoAccess, Repository
+from prism.db.models import Installation, RepoAccess, Repository, WorkspaceMember
 from prism.github.rest import GitHubApiError, GitHubRestClient, PullDetail, PullFile, PullSummary
 
 router = APIRouter(prefix="/api", tags=["repositories"])
@@ -80,8 +85,9 @@ def github_problem(exc: GitHubApiError) -> ProblemError:
 
 
 def _last_checked(db: Session, user_id: uuid.UUID) -> datetime | None:
+    """The oldest check: a sync renews all of them, a webhook makes single ones look old."""
     value: datetime | None = db.scalar(
-        select(func.max(RepoAccess.checked_at)).where(RepoAccess.user_id == user_id)
+        select(func.min(RepoAccess.checked_at)).where(RepoAccess.user_id == user_id)
     )
     return value
 
@@ -141,7 +147,8 @@ def list_installations(
         select(Installation)
         .join(Repository, Repository.installation_id == Installation.id)
         .join(RepoAccess, RepoAccess.repository_id == Repository.id)
-        .where(RepoAccess.user_id == auth.user.id)
+        .join(WorkspaceMember, active_member_of(Installation.workspace_id, auth.user.id))
+        .where(RepoAccess.user_id == auth.user.id, Installation.removed_at.is_(None))
         .distinct()
         .order_by(Installation.account_login)
     ).all()
@@ -175,7 +182,12 @@ def list_repositories(
         select(Repository, RepoAccess.permission)
         .join(RepoAccess, RepoAccess.repository_id == Repository.id)
         .join(Installation, Installation.id == Repository.installation_id)
-        .where(RepoAccess.user_id == auth.user.id, Installation.suspended_at.is_(None))
+        .join(WorkspaceMember, active_member_of(Installation.workspace_id, auth.user.id))
+        .where(
+            RepoAccess.user_id == auth.user.id,
+            Installation.suspended_at.is_(None),
+            Installation.removed_at.is_(None),
+        )
         .order_by(Repository.full_name)
     )
     if installation_id is not None:

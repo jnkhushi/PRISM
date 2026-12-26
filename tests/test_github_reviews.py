@@ -28,7 +28,7 @@ from github_fake import (
     repo,
     sign_in,
 )
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 from test_review_engine import FakeRunner, _bandit, all_ok, bandit_issue
 
@@ -99,10 +99,16 @@ class Team:
         self.client, self.github, self.db, self.settings = client, github, db, settings
         self.sessions: dict[str, str] = {}
 
-    def be(self, who: dict[str, Any], repos: list[dict[str, Any]], install: int = 11) -> None:
+    def be(
+        self,
+        who: dict[str, Any],
+        repos: list[dict[str, Any]],
+        install: int = 11,
+        account: str = "acme",
+    ) -> None:
         """Sign in as ``who``, whose GitHub shows them exactly these repositories."""
         self.github.user = who
-        self.github.installations = [installation(install, "acme")] if repos else []
+        self.github.installations = [installation(install, account)] if repos else []
         self.github.repos = {install: repos}
         self.client.cookies.clear()
         self.sessions[who["login"]] = sign_in(self.client)
@@ -138,13 +144,18 @@ def scanner(settings: Settings) -> Any:
 @pytest.fixture
 def work(factory: sessionmaker[Session], team: Team) -> Callable[..., int]:
     def run(runner: Any = scanner) -> int:
-        return run_until_idle(
-            factory,
-            team.settings,
-            "test-worker",
-            runner,
-            lambda: httpx.Client(transport=httpx.MockTransport(team.github.handler)),
-        )
+        # As in production: the worker signs in as its own limited role.
+        team.db.execute(text("SET LOCAL ROLE prism_worker"))
+        try:
+            return run_until_idle(
+                factory,
+                team.settings,
+                "test-worker",
+                runner,
+                lambda: httpx.Client(transport=httpx.MockTransport(team.github.handler)),
+            )
+        finally:
+            team.db.execute(text("RESET ROLE"))
 
     return run
 
@@ -168,6 +179,24 @@ def test_real_pull_request_is_reviewed_end_to_end(team: Team, work: Callable[...
     assert [2, LINE] in finding["evidence"]["lines"]
     report = team.client.get(f"/api/audits/{audit['id']}/report.md").text
     assert "Fixture review" not in report and REPO in report
+
+
+@pytest.mark.parametrize(("key_on_worker", "status"), [(True, 202), (False, 503)])
+def test_the_api_accepts_reviews_without_holding_the_key(
+    team: Team, work: Callable[..., int], key_on_worker: bool, status: int
+) -> None:
+    """As in production, where only the worker is given the App's private key."""
+    team.client.app.state.settings = team.settings.model_copy(  # type: ignore[attr-defined]
+        update={"github_app_private_key_file": None, "github_app_key_on_worker": key_on_worker}
+    )
+    team.be(ALICE, [repo(1001, REPO)])
+    assert team.client.get("/api/about").json()["reviews_possible"] == key_on_worker
+    started = team.start()
+    assert started.status_code == status
+    assert work() == (1 if key_on_worker else 0)
+    if key_on_worker:
+        done = team.client.get(f"/api/audits/{started.json()['id']}").json()
+        assert done["status"] == "COMPLETED"
 
 
 def test_worker_token_is_limited_to_one_repository_and_read_only(

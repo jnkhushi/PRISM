@@ -25,13 +25,15 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import and_, create_engine, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
+from prism.billing.usage import credit_review
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
+from prism.db.engine import make_engine
 from prism.db.models import (
     Audit,
     AuditEvent,
@@ -47,6 +49,7 @@ from prism.db.models import (
 from prism.github.app_auth import (
     GitHubAppAuthError,
     GitHubAppCredentials,
+    create_app_jwt,
     mint_installation_token,
 )
 from prism.github.fetch import fetch_pull_source
@@ -152,6 +155,7 @@ def _fail_audit(session: Session, audit_id: uuid.UUID, reason: str) -> None:
         audit.status = "FAILED"
         audit.failure_reason = reason
         audit.finished_at = utcnow()
+        credit_review(session, audit.id, utcnow())  # no report, so it does not count
 
 
 def _persist(session: Session, audit: Audit, result: ReviewResult) -> None:
@@ -254,6 +258,8 @@ def load_github_source(
             raise SourceError("the repository now belongs to a different GitHub account")
         if workspace.status != "ACTIVE":
             raise SourceError("this workspace is not active")
+        if installation.removed_at is not None:
+            raise SourceError("the PRISM GitHub App was uninstalled")
         if installation.suspended_at is not None:
             raise SourceError("the PRISM GitHub App is suspended for this account")
         pinned = (audit.base_sha, audit.head_sha)
@@ -446,7 +452,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
-    engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
+    if settings.github_app_ready:
+        # The API accepts reviews on the strength of this key. Without the check, each one would
+        # fail later, with a message that blames GitHub.
+        try:
+            create_app_jwt(GitHubAppCredentials.from_settings(settings))
+        except GitHubAppAuthError as exc:
+            log.error("worker not started: %s", exc)
+            return 1
+    engine = make_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     factory = sessionmaker(engine, expire_on_commit=False)
     worker_id = f"{socket.gethostname()}-{os.getpid()}"[:64]
     log.info("worker %s started (scanner mode %s)", worker_id, settings.scanner_mode)

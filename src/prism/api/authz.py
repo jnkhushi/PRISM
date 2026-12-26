@@ -4,7 +4,8 @@ Deterministic rules, no exceptions:
 
 - A user may see a repository only if a ``repo_access`` row links them to it, the row was
   confirmed by GitHub within ``REPO_ACCESS_TTL``, the permission level is high enough, and the
-  App installation is not suspended.
+  App installation is neither suspended nor removed.
+- Someone an owner removed from the workspace has no access, whatever GitHub says.
 - Anything else is a denial. A stale row is reported separately so the caller can re-check
   with GitHub, but it still grants nothing.
 - Callers turn every denial into HTTP 404, never 403, so a user cannot discover that a
@@ -15,10 +16,16 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, and_, select
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
-from prism.db.models import REPO_PERMISSIONS, Installation, RepoAccess, Repository
+from prism.db.models import (
+    REPO_PERMISSIONS,
+    Installation,
+    RepoAccess,
+    Repository,
+    WorkspaceMember,
+)
 
 REPO_ACCESS_TTL = timedelta(minutes=10)
 # A checked_at further in the future than this is treated as corrupt, not as fresh.
@@ -57,6 +64,17 @@ def permission_from_github(flags: dict[str, bool]) -> str | None:
     return None
 
 
+def active_member_of(
+    workspace_id: InstrumentedAttribute[uuid.UUID | None], user_id: uuid.UUID
+) -> ColumnElement[bool]:
+    """Join condition: this person is in that workspace and was not removed."""
+    return and_(
+        WorkspaceMember.workspace_id == workspace_id,
+        WorkspaceMember.user_id == user_id,
+        WorkspaceMember.status == "ACTIVE",
+    )
+
+
 def check_repo_access(
     db: Session,
     user_id: uuid.UUID,
@@ -73,7 +91,12 @@ def check_repo_access(
         select(RepoAccess.permission, RepoAccess.checked_at, Installation.suspended_at)
         .join(Repository, Repository.id == RepoAccess.repository_id)
         .join(Installation, Installation.id == Repository.installation_id)
-        .where(RepoAccess.user_id == user_id, RepoAccess.repository_id == repository_id)
+        .join(WorkspaceMember, active_member_of(Installation.workspace_id, user_id))
+        .where(
+            RepoAccess.user_id == user_id,
+            RepoAccess.repository_id == repository_id,
+            Installation.removed_at.is_(None),
+        )
     ).one_or_none()
 
     if row is None:

@@ -12,8 +12,8 @@ services:
       # Bound to localhost only: the database is not reachable from your network.
       - "127.0.0.1:5432:5432"
     volumes:
-      # Persistent data on the D: drive (PRISM_POSTGRES_DATA_DIR in .env, default below).
-      - ${PRISM_POSTGRES_DATA_DIR:-D:/PRISM/data/postgres}:/var/lib/postgresql/data
+      # Persistent data. Set PRISM_POSTGRES_DATA_DIR in .env to keep it somewhere else.
+      - ${PRISM_POSTGRES_DATA_DIR:-./data/postgres}:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U prism -d prism"]
       interval: 5s

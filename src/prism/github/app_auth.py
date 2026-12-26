@@ -134,9 +134,64 @@ def mint_installation_token(
 ) -> InstallationToken:
     """Exchange an App JWT for a read-only token limited to ``repository_ids``."""
     _check_request(installation_id, repository_ids, permissions)
-    requested = dict(permissions)
-    repo_ids = tuple(repository_ids)
+    return _request_token(
+        http,
+        credentials,
+        installation_id,
+        {"repository_ids": list(repository_ids)},
+        dict(permissions),
+        tuple(repository_ids),
+        api_url=api_url,
+        api_version=api_version,
+        now=now,
+    )
 
+
+def mint_lookup_token(
+    http: httpx.Client,
+    credentials: GitHubAppCredentials,
+    installation_id: int,
+    repository: str,
+    *,
+    api_url: str = "https://api.github.com",
+    api_version: str = "2026-03-10",
+    now: datetime | None = None,
+) -> InstallationToken:
+    """A token that can only look up one repository, given by its name without the owner.
+
+    For ``prism-github-check``, which knows a name and needs the ID that
+    ``mint_installation_token`` asks for. It holds the Metadata permission only, so it cannot
+    read code or pull requests.
+    """
+    if not repository or "/" in repository:
+        raise ValueError("expected a repository name without its owner")
+    requested = {"metadata": "read"}
+    _check_request(installation_id, [1], requested)
+    return _request_token(
+        http,
+        credentials,
+        installation_id,
+        {"repositories": [repository]},
+        requested,
+        (),
+        api_url=api_url,
+        api_version=api_version,
+        now=now,
+    )
+
+
+def _request_token(
+    http: httpx.Client,
+    credentials: GitHubAppCredentials,
+    installation_id: int,
+    scope: Mapping[str, Any],
+    requested: dict[str, str],
+    repo_ids: tuple[int, ...],
+    *,
+    api_url: str,
+    api_version: str,
+    now: datetime | None,
+) -> InstallationToken:
     app_jwt = create_app_jwt(credentials, now=now)
     url = f"{api_url.rstrip('/')}/app/installations/{installation_id}/access_tokens"
     try:
@@ -148,7 +203,7 @@ def mint_installation_token(
                 "X-GitHub-Api-Version": api_version,
                 "User-Agent": USER_AGENT,
             },
-            json={"repository_ids": list(repo_ids), "permissions": requested},
+            json={**scope, "permissions": requested},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
     except httpx.HTTPError as exc:

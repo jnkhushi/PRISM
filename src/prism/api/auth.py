@@ -39,6 +39,7 @@ from prism.api.sessions import (
 )
 from prism.core.config import Settings
 from prism.core.crypto import equal
+from prism.db.access import act_as_user
 from prism.db.models import GitHubUserToken, UserSession
 from prism.github.user_oauth import (
     GitHubOAuthError,
@@ -153,6 +154,7 @@ def github_callback(
         return _to_ui(settings, "github_error")
 
     user = upsert_user(db, github_user, now)
+    act_as_user(db, user.id)
     store_user_tokens(db, keys.cipher, user, tokens, now)
     raw_session = create_session(db, user.id, now)
     record_audit(db, "login", "success", actor_user_id=user.id, client_ip=ip)

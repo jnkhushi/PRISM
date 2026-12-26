@@ -8,9 +8,9 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from github_fake import CLIENT_ID, UI, FakeGitHub
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import Engine, create_engine, make_url, pool
+from sqlalchemy import Connection, Engine, create_engine, event, make_url, pool, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
 from prism.api.deps import get_db, get_github_http
 from prism.api.main import create_app
@@ -18,6 +18,12 @@ from prism.core.config import Settings
 from prism.core.crypto import generate_key
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def no_waiting_for_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The GitHub client tries again after a fault; tests need not wait in between."""
+    monkeypatch.setattr("prism.github.rest.RETRY_WAITS", (0.0, 0.0))
 
 
 @pytest.fixture
@@ -77,6 +83,13 @@ def db(db_engine: Engine) -> Iterator[Session]:
             transaction.rollback()
 
 
+@event.listens_for(Session, "after_begin")
+def _keep_role(session: Session, transaction: SessionTransaction, connection: Connection) -> None:
+    """A rollback also undoes SET ROLE; take the role again."""
+    if "role" in session.info:
+        connection.execute(text("SET LOCAL ROLE prism_api"))
+
+
 @pytest.fixture
 def auth_settings(settings: Settings) -> Settings:
     """Settings with sign-in configured (fake App credentials, fresh random keys)."""
@@ -102,7 +115,21 @@ def github() -> FakeGitHub:
 def client(auth_settings: Settings, db: Session, github: FakeGitHub) -> Iterator[TestClient]:
     """The API wired to the test database and the simulated GitHub."""
     app = create_app(auth_settings)
-    app.dependency_overrides[get_db] = lambda: db
+
+    def as_the_api_role() -> Iterator[Session]:
+        """Requests run as ``prism_api``, the limited role production uses, so a missing grant
+        or a policy that is too strict or too loose fails here and not at a customer."""
+        db.flush()
+        db.info["role"] = "prism_api"
+        db.execute(text("SET LOCAL ROLE prism_api"))
+        try:
+            yield db
+        finally:
+            db.info.clear()
+            db.rollback()  # like the real one: work that was not committed is gone
+            db.execute(text("RESET ROLE"))
+
+    app.dependency_overrides[get_db] = as_the_api_role
     app.dependency_overrides[get_github_http] = lambda: httpx.Client(
         transport=httpx.MockTransport(github.handler)
     )

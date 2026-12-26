@@ -260,19 +260,145 @@ class FeedbackIn(BaseModel):
 # --- Account and workspace -------------------------------------------------------------------
 
 
+Role = Literal["OWNER", "ADMIN", "MEMBER"]
+
+
+class UsageOut(BaseModel):
+    """Reviews counted against the plan this month."""
+
+    plan: str
+    plan_name: str
+    limit: int
+    used: int
+    remaining: int
+    window_start: datetime
+    window_end: datetime
+    payment_overdue: bool
+
+
 class WorkspaceOut(BaseModel):
-    """A customer account as its members see it. Limits are set by the PRISM operator."""
+    """A customer account as its members see it."""
 
     id: str
     login: str
     status: Literal["PENDING", "ACTIVE", "SUSPENDED"]
+    my_role: Role
+    # False after the GitHub App was uninstalled or suspended.
+    connected: bool
     daily_review_limit: int
     reviews_used_today: int
     retention_days: int
+    usage: UsageOut
 
 
 class WorkspacesResponse(BaseModel):
     items: list[WorkspaceOut]
+
+
+class WorkspaceChange(BaseModel):
+    retention_days: int = Field(ge=1, le=365)
+
+
+class WorkspaceDelete(BaseModel):
+    # Typing the account name guards against deleting the wrong workspace.
+    confirm_login: str = Field(max_length=64)
+
+
+class MemberOut(BaseModel):
+    user_id: str
+    login: str
+    role: Role
+    removed: bool
+    is_me: bool
+    joined_at: datetime
+    confirmed_at: datetime
+
+
+class MembersResponse(BaseModel):
+    items: list[MemberOut]
+
+
+class MemberChange(BaseModel):
+    """Set a role, or let a removed person back in. GitHub must still give them access."""
+
+    role: Role | None = None
+    restore: bool = False
+
+
+class ActivityOut(BaseModel):
+    at: datetime
+    action: str
+    outcome: str
+    actor: str | None
+    details: dict[str, str]
+
+
+class ActivityResponse(BaseModel):
+    items: list[ActivityOut]
+
+
+class SessionOut(BaseModel):
+    current: bool
+    created_at: datetime
+    last_seen_at: datetime
+
+
+class SessionsResponse(BaseModel):
+    items: list[SessionOut]
+
+
+class PlanOut(BaseModel):
+    id: str
+    name: str
+    monthly_reviews: int
+    summary: str
+    price: str | None  # None: the operator has not set one
+    can_buy: bool
+
+
+class SubscriptionOut(BaseModel):
+    plan: str
+    next_plan: str | None
+    status: Literal["PENDING", "ACTIVE", "PAST_DUE", "PAUSED", "ENDED"]
+    # False for an agreement recorded by the operator: nothing is charged automatically.
+    self_service: bool
+    period_start: datetime
+    period_end: datetime
+    cancel_at_period_end: bool
+
+
+class InvoiceOut(BaseModel):
+    reference: str
+    status: Literal["PAID", "FAILED", "DUE"]
+    amount_minor: int
+    currency: str
+    issued_at: datetime
+
+
+class BillingOut(BaseModel):
+    online_payments: bool
+    # True: the provider's test mode. Nothing is charged.
+    test_mode: bool
+    usage: UsageOut
+    plans: list[PlanOut]
+    subscription: SubscriptionOut | None
+    invoices: list[InvoiceOut]
+
+
+class PlanChoice(BaseModel):
+    plan: str = Field(max_length=32)
+
+
+class LinkOut(BaseModel):
+    url: str
+
+
+class AboutOut(BaseModel):
+    """What the help page needs to know about this installation of PRISM."""
+
+    version: str
+    support_email: str | None
+    reviews_possible: bool
 
 
 class DeletedOut(BaseModel):

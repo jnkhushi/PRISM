@@ -40,12 +40,14 @@ from prism.review.verification import (
     priority,
 )
 
-ENGINE_VERSION = "0.4.0"
+ENGINE_VERSION = "0.5.0"
 
 NOT_CHECKED = (
     "Dependency vulnerabilities: PRISM has no dependency scanner yet.",
     "LLM investigation agents: disabled until decision O3 is approved.",
     "Base commit not scanned: 'introduced' means the finding touches a line the PR added.",
+    "Request data that reaches a dangerous call through another function, class or file.",
+    "Missing sign-in or permission checks, and mistakes in business logic.",
     "Languages other than Python for code rules (Gitleaks scans text files).",
     "Secrets in places Gitleaks skips by default, such as lock files and node_modules.",
 )
@@ -61,6 +63,13 @@ TITLES = {
     "UNSAFE_DESERIALIZATION": "Unsafe deserialisation",
     "CRYPTO_WEAKNESS": "Weak cryptographic hash",
     "SECRET_EXPOSURE": "Possible hard-coded secret",
+    "INJECTION_CODE": "Python code built from runtime input",
+    "INJECTION_TEMPLATE": "Template built from request data",
+    "PATH_TRAVERSAL": "File path that may leave its folder",
+    "SSRF": "Server request to an address from request data",
+    "OPEN_REDIRECT": "Redirect to an address from request data",
+    "AUTHN_AUTHZ": "Token accepted without checking its signature",
+    "INSECURE_CONFIG": "TLS certificate checks weakened or off",
 }
 # Rules whose category title would overstate them (an import is not an injection).
 RULE_TITLES = {

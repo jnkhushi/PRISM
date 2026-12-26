@@ -14,7 +14,7 @@ VM) and D1 (demo replay, 2026-12-11).
 
 Do not run the worker or Postgres on Community Cloud.
 
-## 1. Community Cloud demo (ready to deploy; needs your account)
+## 1. Community Cloud demo (running)
 
 Prepared in the repository:
 
@@ -27,7 +27,7 @@ Prepared in the repository:
 - Python: **3.14** (the code uses 3.14 syntax). Choose it under *Advanced settings → Python
   version*. If 3.14 is not offered, the demo cannot be deployed there yet.
 
-Your steps:
+Steps:
 
 1. Push `main` to the GitHub repository (https://github.com/jnkhushi/PRISM, public by
    choice). `.env` and `.streamlit/secrets.toml` are git-ignored; check `git status` shows
@@ -58,7 +58,7 @@ replayed from `fixtures/sample-pr/recorded/scanners.json`: a run of the real
 `prism-scanners` image, with the network disabled, on the same fixture. The replay refuses
 to run if the fixture's content hash differs, and the UI and reports label the scanner mode
 `RECORDED`. Reviews live only in the visitor's session (at most 20) and are never shared.
-There are no evaluation metrics, because none exist.
+The Evaluation page shows recorded results on synthetic examples, with their limits.
 
 To refresh the recording after changing the fixture or the scanner image, build the image
 and run `uv run prism-review-fixture --record` locally, then commit the new recording.
@@ -87,4 +87,4 @@ to 1 GB during a scan, so 2 CPUs and 4 GB should be enough for a pilot. That is 
 | [AWS Lightsail](https://aws.amazon.com/lightsail/pricing/) | $24 | $0.05 per GB |
 
 A domain name is extra; its price was not checked. **Nothing has been bought**, and the provider
-(open item O4) is the owner's decision.
+(open item O4) is still open.

@@ -4,7 +4,7 @@ The static analysers PRISM runs on a pull request, in one container with the net
 disabled (TECH_STACK D-07 to D-11, decision D2).
 
 ```powershell
-docker build -t prism-scanners:0.2.0 scanners-image
+docker build -t prism-scanners:0.3.0 scanners-image
 ```
 
 Downloads happen only at build time, and each one is verified:
@@ -20,8 +20,7 @@ The tools run as separate programs; none is linked into PRISM.
 
 ## Rules
 
-`rules/prism-python.yml` holds the only Opengrep rules in the image. All three were written
-for PRISM and are MIT-licensed with the rest of the repository. **No Semgrep registry rules
+`rules/` holds the only Opengrep rules in the image. All eleven were written for PRISM and are MIT-licensed with the rest of the repository. **No Semgrep registry rules
 and no third-party rule packs are included** (decision O2).
 
 | Rule ID | Checks | CWE |
@@ -29,6 +28,19 @@ and no third-party rule packs are included** (decision O2).
 | `prism.python.command-injection.shell-true-dynamic` | `subprocess` with `shell=True` and a non-constant command | CWE-78 |
 | `prism.python.sql-injection.formatted-query` | SQL built with `%`, `+` or f-strings, then executed | CWE-89 |
 | `prism.python.deserialization.pickle-loads` | `pickle.loads` / `pickle.load` | CWE-502 |
+| `prism.python.deserialization.yaml-unsafe-load` | YAML loaders that can create objects | CWE-502 |
+| `prism.python.command-injection.async-shell-dynamic` | `asyncio` shell with a non-constant command | CWE-78 |
+| `prism.python.jwt.signature-not-verified` | `jwt.decode` without checking the signature | CWE-347 |
+| `prism.python.path-traversal.request-data` | Request data in a file path | CWE-22 |
+| `prism.python.ssrf.request-data` | Request data as the address of an outgoing request | CWE-918 |
+| `prism.python.open-redirect.request-data` | Request data as a redirect target | CWE-601 |
+| `prism.python.template-injection.request-data` | Request data in a template's source | CWE-1336 |
+| `prism.python.code-injection.request-data` | Request data in `eval` or `exec` | CWE-94 |
+
+The `request-data` rules know Flask, Django and FastAPI. They follow a value inside one function
+only. What they find and miss is measured in
+[docs/EVALUATION_RESULTS.md](../docs/EVALUATION_RESULTS.md). After changing a rule, run
+`uv run prism-evaluate --split dev`, and the full set once at the end.
 
 ## Runtime contract
 

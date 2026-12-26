@@ -41,8 +41,8 @@ Follow-up for Phase 2: find Python security rule sources with permissive licence
 
 ## O3: Anthropic API data use and retention (first-party commercial API)
 
-> **Status: PENDING YOUR APPROVAL.** These terms are not treated as accepted.
-> Until you approve them, **no real private-repository code may be sent to the API**, in development or in tests (see §O3.7).
+> **Status: NOT APPROVED.** These terms are not treated as accepted.
+> Until they are approved, **no real private-repository code may be sent to the API**, in development or in tests (see §O3.7).
 
 **Date checked:** 2026-12-07. Pages were read on that date; the facts below are summaries. Terms change, so re-check before approval if much time has passed, and again before any launch to other users. This is not legal advice.
 
@@ -86,7 +86,7 @@ Follow-up for Phase 2: find Python security rule sources with permissive licence
 - **How to get Legacy ZDR:** contact Anthropic sales. Approval is case by case and enabled per organization (S2, S6). It is not a self-serve setting.
 - **What Legacy ZDR covers (S2):** the Messages and Token Counting APIs for eligible features: prompt caching, structured outputs (where a small technical artifact is kept briefly), thinking, citations and others. Anthropic does not store prompts or responses at rest after the response is returned.
 - **What it does not cover (S2):** the Files API, Message Batches, the code-execution tool, programmatic tool calling, Agent Skills, the MCP connector, Message threads, Managed Agents (except self-hosted), web search/fetch with dynamic filtering, the Claude Console/playground, and the flagged-content exception in §O3.4.
-- **Covered Models (S2, S5):** Claude Fable 5 / 5.1 / 5.2 and Claude Mythos 5 / 5.1 / 5.2 require 30-day retention and are unavailable under Legacy ZDR unless Anthropic expressly authorizes them. **Claude Opus 5.5, PRISM's chosen model, is not named as a Covered Model** on the pages read. I did not read the separate Covered Models list page, so treat that as likely but unconfirmed.
+- **Covered Models (S2, S5):** Claude Fable 5 / 5.1 / 5.2 and Claude Mythos 5 / 5.1 / 5.2 require 30-day retention and are unavailable under Legacy ZDR unless Anthropic expressly authorizes them. **Claude Opus 5.5, PRISM's chosen model, is not named as a Covered Model** on the pages listed above. The separate Covered Models list page was not checked, so treat that as likely but unconfirmed.
 - PRISM's planned API features (Messages API, structured outputs, prompt caching, token counting, client-side tools) all appear ZDR-eligible in S2, so a later move to ZDR would not force a redesign.
 
 ### O3.6 What this means for PRISM users whose private repositories are audited
@@ -103,7 +103,7 @@ Follow-up for Phase 2: find Python security rule sources with permissive licence
 ### O3.7 Development rule until O3 is approved
 
 - **No real private-repository code is sent to any LLM API**, in development, in tests or in evaluation runs.
-- Allowed before approval: unit tests using recorded or fake LLM responses, and (only after you approve O3 separately) public open-source repositories or code written for testing.
+- Allowed before approval: unit tests using recorded or fake LLM responses, and (only after O3 is approved separately) public open-source repositories or code written for testing.
 - Enforcement is planned in code: the LLM client will be disabled unless `PRISM_LLM_ENABLED=true` is set (REQUIREMENTS NFR-SEC-8). It is built in Phase 4, and Phase 4 cannot start before O3 is decided.
 
-**Decision needed from you:** approve or reject these terms for PRISM's use, and say which repositories (yours, public ones, other people's private ones) may be audited with LLM analysis.
+**Decision needed:** approve or reject these terms for PRISM's use, and decide which repositories (the maintainer's own, public ones, customers' private ones) may be audited with LLM analysis.

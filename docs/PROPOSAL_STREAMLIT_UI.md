@@ -1,7 +1,7 @@
 # Proposal: Streamlit UI ("Precision Noir") instead of React
 
 **Status: Option B APPROVED (2026-12-07).** Recorded in TECH_STACK D-14, D-15, D-18; SYSTEM_ARCHITECTURE; SECURITY_THREAT_MODEL §5.1; REQUIREMENTS NFR-SEC-9. ZIP upload (§5) was not part of the approval and stays deferred.
-The visual design was replaced on 2026-12-14 by "Obsidian Signal"; see [UI_NOTES.md](UI_NOTES.md). The decisions below still hold.
+The visual design was replaced on 2026-12-14 by "Obsidian Signal" and on 2026-12-25 by "Violet Refraction"; see [UI_NOTES.md](UI_NOTES.md). The decisions below still hold.
 Written 2026-12-07. Streamlit facts were checked on docs.streamlit.io the same day (latest release 1.67.0, 5 Nov 2026; supports Python 3.11–3.15).
 
 ---
@@ -41,9 +41,9 @@ Simplest code, but the UI process would hold the database password and the GitHu
 - Cost: one extra process (Streamlit) beside API and worker.
 
 **C. Keep React.**
-Gives the most control over motion and polish, but you prefer Streamlit and Community Cloud compatibility.
+Gives the most control over motion and polish, but Streamlit and Community Cloud compatibility were preferred.
 
-## 4. What changes if you approve B
+## 4. What changes with option B
 
 | Document | Change |
 |---|---|

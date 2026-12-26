@@ -1,10 +1,11 @@
 # Runbook: running PRISM for a customer
 
-Updated 2026-12-14. For the person operating PRISM on one Linux server.
+Updated 2026-12-15. For the person operating PRISM on one Linux server.
 
 **What has been rehearsed:** the whole stack in this guide, on the maintainer's Windows machine
 with Docker Desktop, throwaway keys and a self-signed certificate. That included a sample review,
-a backup and a restore. **What has not:** a real server, a public certificate, a real GitHub App,
+signed and forged webhooks, the limited database logins, a backup, and a restore onto an empty
+Postgres server. **What has not:** a real server, a public certificate, a real GitHub App,
 rootless Docker, or moving to a new machine. Rehearse those before a customer connects.
 
 Every `docker compose` command below means:
@@ -15,24 +16,29 @@ docker compose --env-file deploy/production.env -f deploy/docker-compose.yml <co
 
 ## 1. First set-up
 
-Needs your approval and accounts: a server, a domain name and a GitHub App.
+Needs accounts that do not exist yet: a server, a domain name and a GitHub App.
 
 1. **Server.** A current Debian or Ubuntu LTS with 2 CPUs and 4 GB memory. Choose an encrypted
    disk if the provider offers one. Allow incoming ports 22, 80 and 443 only. Use SSH keys, turn
    off password sign-in and turn on automatic security updates.
 2. **Docker.** Install Docker Engine from Docker's own package repository.
 3. **Domain.** Point the name at the server. Caddy gets the HTTPS certificate by itself.
-4. **GitHub App.** Create a separate one for production. Settings:
+4. **GitHub App.** Create a separate one for production; the development App and the reasons for
+   each setting are in [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md). Settings:
 
    | Setting | Value |
    |---|---|
    | Callback URL | `https://<domain>/api/auth/github/callback` |
    | Expire user authorization tokens | On |
-   | Webhook | Off (PRISM uses none) |
+   | Webhook | On. URL `https://<domain>/api/webhooks/github`, and a secret that you also set as `PRISM_GITHUB_WEBHOOK_SECRET` |
+   | Webhook events | Repository, Public. GitHub always sends installation and authorization events |
    | Repository permissions | Contents: read. Pull requests: read. Metadata: read. Nothing else. |
    | Where it can be installed | Only your account for testing; any account for a customer |
 
-   Create a client secret and a private key. Never paste either into a chat or commit them.
+   Webhooks are optional. Without them PRISM notices an uninstall within the hour instead of at
+   once. A webhook can only take access away, never give it.
+
+   Create a client secret and a private key. Never send either by message or commit them.
 5. **Folders and key.** User 10002 is the account PRISM runs as inside its containers.
 
    ```bash
@@ -51,7 +57,7 @@ Needs your approval and accounts: a server, a domain name and a GitHub App.
 8. **Build and start.**
 
    ```bash
-   docker build -t prism-scanners:0.2.0 scanners-image
+   docker build -t prism-scanners:0.3.0 scanners-image
    docker compose --env-file deploy/production.env -f deploy/docker-compose.yml up -d --build
    ```
 9. **Check.** These must return 200: `/api/health`, `/api/health/ready`, `/api/health/worker`.
@@ -76,12 +82,17 @@ Set it up for a dedicated account with Docker's rootless guide. Then:
 ## 2. Customers
 
 ```bash
-docker compose … exec worker prism-admin workspaces                 # list
-docker compose … exec worker prism-admin activate acme --daily-limit 20 --retention-days 90
-docker compose … exec worker prism-admin suspend acme               # stop new reviews
-docker compose … exec worker prism-admin metrics --days 30 --workspace acme
-docker compose … exec worker prism-admin delete-workspace acme --yes # permanent
+docker compose … run --rm migrate prism-admin workspaces                 # list
+docker compose … run --rm migrate prism-admin activate acme --daily-limit 20 --retention-days 90
+docker compose … run --rm migrate prism-admin set-plan acme team --until 2027-03-31
+docker compose … run --rm migrate prism-admin set-role acme alice OWNER   # when the owner is gone
+docker compose … run --rm migrate prism-admin suspend acme               # stop new reviews
+docker compose … run --rm migrate prism-admin metrics --days 30 --workspace acme
+docker compose … run --rm migrate prism-admin delete-workspace acme --yes # permanent
 ```
+
+Operator commands run in the `migrate` service because only it signs in to the database as the
+owner. Plans and payments: [BILLING.md](BILLING.md).
 
 A workspace appears the first time someone from that GitHub account signs in. It can browse but
 not start reviews until you activate it.
@@ -106,10 +117,11 @@ After changing any scanner version, run `tests/test_scanner_suppression.py`.
 
 ## 4. Backups
 
-The `backup` service writes one verified file a day and keeps 7 days. **They sit on the same
-server.** Copy them elsewhere, encrypted, before a customer relies on PRISM. This is not
-automated. Keep `production.env` and the App key in a password manager: without
-`PRISM_TOKEN_ENCRYPTION_KEY`, users must sign in again after a restore.
+The `backup` service writes one checked file a day and keeps 7 days. If a backup fails, it deletes
+nothing, logs `BACKUP FAILED` and tries again an hour later. **The files sit on the same server.**
+Copy them elsewhere, encrypted, before a customer relies on PRISM. This is not automated. Keep
+`production.env` and the App key in a password manager: without `PRISM_TOKEN_ENCRYPTION_KEY`,
+users must sign in again after a restore.
 
 Restore into a new database and look at the counts:
 
@@ -139,7 +151,9 @@ after the backup, so repeat those deletions.
 | GitHub client secret | Create a new one, update `production.env`, `up -d`, delete the old one | None |
 | Token encryption key | Move the old key to `PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS`, set a new key, raise `…_VERSION` by 1, `up -d`, run `prism-admin rotate-tokens`, then clear `…_PREVIOUS` | None |
 | Session secret | Replace it and `up -d` | Open pages must be reloaded |
-| Postgres password | Change it in Postgres, then in `production.env`, then `up -d` | Short outage |
+| API or worker database password | Change it in `production.env`, then `up -d`. The `migrate` service sets it | Short outage |
+| Postgres owner password | Change it in Postgres, then in `production.env`, then `up -d` | Short outage |
+| GitHub webhook secret | Change it in GitHub and in `production.env`, then `up -d` | Webhooks fail in between; the hourly check catches up |
 
 ## 6. Watching
 
@@ -149,20 +163,29 @@ Use any outside uptime service on these three addresses, every few minutes:
 |---|---|
 | `/api/health` | The server, Caddy or the API is down |
 | `/api/health/ready` | The database is down |
-| `/api/health/worker` | No worker: reviews will wait forever |
+| `/api/health/worker` | `no-worker`: nothing is running reviews. `queue-stuck`: one has waited over 30 minutes |
+
+`prism-admin check` gives the same and more in one list, and exits with 1 if anything needs you.
+
+Every API answer has an `X-Request-ID`. An error page shows it to the customer; search the logs for
+it to find the cause.
 
 Check weekly: disk space (`df -h`), that yesterday's backup exists, and failed reviews in
 `prism-admin metrics`. No alert is set up until you choose and configure a service.
 
 Logs: `docker compose … logs --since 1h api worker`. They are JSON, and known tokens and keys are
-removed. They should contain no customer code; report it as a defect if they do.
+removed. Database errors are shortened so that they do not repeat stored values. Logs should contain
+no customer code; report it as a defect if they do. Postgres keeps its own log
+(`docker compose … logs postgres`). It is set not to quote rejected rows, but a message can still
+quote a single bad value: do not share it.
 
 ## 7. Problems
 
 | Symptom | First step |
 |---|---|
 | Reviews stay QUEUED | Look at the worker's logs; check `PRISM_DOCKER_GID` |
-| Every scanner fails | `docker image ls`: is `prism-scanners:0.2.0` there? |
+| "worker not started" in its log | The App's private key is missing, unreadable or not a key. Check `PRISM_GITHUB_APP_KEY_PATH`, owner uid 10002 and mode 400 |
+| Every scanner fails | `docker image ls`: is `prism-scanners:0.3.0` there? |
 | "Review incomplete" | Open the review; it names the scanner or file that failed |
 | Sign-in fails | The callback URL must match exactly; check the client secret |
 | "GitHub rate limit" | Wait. The limit resets within an hour |

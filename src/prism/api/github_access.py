@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 import httpx
 from pydantic import SecretStr
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,7 @@ from prism.db.models import (
 )
 from prism.github.rest import GitHubInstallation, GitHubRestClient
 from prism.github.user_oauth import GitHubOAuthError, refresh_user_token
+from prism.workspaces import join
 
 logger = logging.getLogger(__name__)
 
@@ -144,8 +145,10 @@ def sync_user_access(
     seen_repo_ids: set[uuid.UUID] = set()
     installations = 0
     skipped = 0
+    github_user_id = db.scalar(select(User.github_user_id).where(User.id == user_id))
 
-    for gh_install in client.list_installations():
+    # In a fixed order, so two people syncing at once wait for each other instead of deadlocking.
+    for gh_install in sorted(client.list_installations(), key=lambda i: i.id):
         if gh_install.account_type not in SUPPORTED_ACCOUNT_TYPES:
             skipped += 1  # e.g. enterprise-level installations: out of MVP scope
             continue
@@ -159,22 +162,31 @@ def sync_user_access(
             "permissions": dict(gh_install.permissions),
             "suspended_at": gh_install.suspended_at,
         }
-        install_id = db.execute(
+        install_id, removed_at = db.execute(
             pg_insert(Installation)
             .values(id=uuid.uuid7(), github_installation_id=gh_install.id, **install_values)
             .on_conflict_do_update(index_elements=["github_installation_id"], set_=install_values)
-            .returning(Installation.id)
-        ).scalar_one()
+            .returning(Installation.id, Installation.removed_at)
+        ).one()
+        if removed_at is not None:
+            continue  # uninstalled; GitHub's list can lag behind its own webhook
         installations += 1
         if gh_install.suspended_at is not None:
             continue  # no access through a suspended installation
 
+        readable = []
         for gh_repo in client.list_installation_repos(gh_install.id):
             permission = permission_from_github(
                 gh_repo.permissions.model_dump() if gh_repo.permissions else {}
             )
-            if permission is None:
-                continue
+            if permission is not None:
+                readable.append((gh_repo, permission))
+        # GitHub can list an organisation to people who read none of its repositories here.
+        may_own = gh_install.account_id == github_user_id or any(p == "admin" for _, p in readable)
+        if not readable or not join(db, workspace_id, user_id, now, may_own=may_own):
+            continue
+
+        for gh_repo, permission in readable:
             repo_values = {
                 "installation_id": install_id,
                 "full_name": gh_repo.full_name,
