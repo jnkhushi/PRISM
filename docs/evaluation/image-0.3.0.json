@@ -1,0 +1,1558 @@
+{
+  "ran_at": "2026-12-14T21:39:36+00:00",
+  "dataset": "3c540607d39a147b",
+  "engine": "0.5.0",
+  "caveat": "Synthetic cases written and labelled by PRISM's author. Not a prediction of accuracy on real repositories.",
+  "summary": {
+    "dev": {
+      "cases": 31,
+      "recall": {
+        "count": 15,
+        "of": 15,
+        "ratio": 1.0
+      },
+      "missed": [],
+      "not_checked_kinds_found": {
+        "count": 0,
+        "of": 1,
+        "ratio": 0.0
+      },
+      "precision_all": {
+        "count": 15,
+        "of": 19,
+        "ratio": 0.789
+      },
+      "precision_serious": {
+        "count": 15,
+        "of": 15,
+        "ratio": 1.0
+      },
+      "false_alarms_all": {
+        "count": 1,
+        "of": 15,
+        "ratio": 0.067
+      },
+      "false_alarms_serious": {
+        "count": 0,
+        "of": 15,
+        "ratio": 0.0
+      },
+      "reported_once": {
+        "count": 15,
+        "of": 15,
+        "ratio": 1.0
+      },
+      "evidence_real": {
+        "count": 19,
+        "of": 19,
+        "ratio": 1.0
+      },
+      "completed": {
+        "count": 31,
+        "of": 31,
+        "ratio": 1.0
+      },
+      "seconds_median": 4.2,
+      "seconds_slowest": 11.14,
+      "model_cost_usd": 0
+    },
+    "heldout": {
+      "cases": 31,
+      "recall": {
+        "count": 15,
+        "of": 15,
+        "ratio": 1.0
+      },
+      "missed": [],
+      "not_checked_kinds_found": {
+        "count": 0,
+        "of": 1,
+        "ratio": 0.0
+      },
+      "precision_all": {
+        "count": 15,
+        "of": 17,
+        "ratio": 0.882
+      },
+      "precision_serious": {
+        "count": 14,
+        "of": 14,
+        "ratio": 1.0
+      },
+      "false_alarms_all": {
+        "count": 1,
+        "of": 15,
+        "ratio": 0.067
+      },
+      "false_alarms_serious": {
+        "count": 0,
+        "of": 15,
+        "ratio": 0.0
+      },
+      "reported_once": {
+        "count": 15,
+        "of": 15,
+        "ratio": 1.0
+      },
+      "evidence_real": {
+        "count": 17,
+        "of": 17,
+        "ratio": 1.0
+      },
+      "completed": {
+        "count": 31,
+        "of": 31,
+        "ratio": 1.0
+      },
+      "seconds_median": 4.4,
+      "seconds_slowest": 9.41,
+      "model_cost_usd": 0
+    },
+    "limits": {
+      "cases": 8,
+      "recall": {
+        "count": 1,
+        "of": 5,
+        "ratio": 0.2
+      },
+      "missed": [
+        "limits-ssrf-through-helper",
+        "limits-ssrf-request-model",
+        "limits-sql-built-in-steps",
+        "limits-path-through-class"
+      ],
+      "not_checked_kinds_found": {
+        "count": 0,
+        "of": 0,
+        "ratio": null
+      },
+      "precision_all": {
+        "count": 1,
+        "of": 5,
+        "ratio": 0.2
+      },
+      "precision_serious": {
+        "count": 0,
+        "of": 3,
+        "ratio": 0.0
+      },
+      "false_alarms_all": {
+        "count": 3,
+        "of": 3,
+        "ratio": 1.0
+      },
+      "false_alarms_serious": {
+        "count": 3,
+        "of": 3,
+        "ratio": 1.0
+      },
+      "reported_once": {
+        "count": 1,
+        "of": 1,
+        "ratio": 1.0
+      },
+      "evidence_real": {
+        "count": 5,
+        "of": 5,
+        "ratio": 1.0
+      },
+      "completed": {
+        "count": 8,
+        "of": 8,
+        "ratio": 1.0
+      },
+      "seconds_median": 5.1,
+      "seconds_slowest": 13.62,
+      "model_cost_usd": 0
+    },
+    "hostile": {
+      "cases": 3,
+      "recall": {
+        "count": 3,
+        "of": 3,
+        "ratio": 1.0
+      },
+      "missed": [],
+      "not_checked_kinds_found": {
+        "count": 0,
+        "of": 0,
+        "ratio": null
+      },
+      "precision_all": {
+        "count": 3,
+        "of": 5,
+        "ratio": 0.6
+      },
+      "precision_serious": {
+        "count": 3,
+        "of": 3,
+        "ratio": 1.0
+      },
+      "false_alarms_all": {
+        "count": 0,
+        "of": 0,
+        "ratio": null
+      },
+      "false_alarms_serious": {
+        "count": 0,
+        "of": 0,
+        "ratio": null
+      },
+      "reported_once": {
+        "count": 3,
+        "of": 3,
+        "ratio": 1.0
+      },
+      "evidence_real": {
+        "count": 5,
+        "of": 5,
+        "ratio": 1.0
+      },
+      "completed": {
+        "count": 3,
+        "of": 3,
+        "ratio": 1.0
+      },
+      "seconds_median": 5.5,
+      "seconds_slowest": 5.51,
+      "model_cost_usd": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "dev-shell-fstring",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "shell-fstring",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 2,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 2,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [
+        "bandit:B404"
+      ],
+      "seconds": 11.03
+    },
+    {
+      "id": "dev-shell-fstring-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "shell-fstring",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 2,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 2,
+      "statuses": [],
+      "noise": [
+        "bandit:B404",
+        "bandit:B603",
+        "bandit:B607"
+      ],
+      "seconds": 11.14
+    },
+    {
+      "id": "dev-os-system",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "os-system",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 5.75
+    },
+    {
+      "id": "dev-os-system-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "os-system",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.65
+    },
+    {
+      "id": "dev-sql-fstring",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "sql-fstring",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 4.28
+    },
+    {
+      "id": "dev-sql-fstring-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "sql-fstring",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.71
+    },
+    {
+      "id": "dev-sql-format",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "sql-format",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 3.85
+    },
+    {
+      "id": "dev-sql-format-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "sql-format",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 5.98
+    },
+    {
+      "id": "dev-path-send-file",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "path-send-file",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.63
+    },
+    {
+      "id": "dev-path-send-file-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "path-send-file",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.37
+    },
+    {
+      "id": "dev-ssrf-requests",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "ssrf-requests",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 4.19
+    },
+    {
+      "id": "dev-ssrf-requests-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "ssrf-requests",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.09
+    },
+    {
+      "id": "dev-redirect-flask",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "redirect-flask",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 3.77
+    },
+    {
+      "id": "dev-redirect-flask-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "redirect-flask",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.65
+    },
+    {
+      "id": "dev-template-string",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "template-string",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.72
+    },
+    {
+      "id": "dev-template-string-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "template-string",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.85
+    },
+    {
+      "id": "dev-yaml-load",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "yaml-load",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 4.29
+    },
+    {
+      "id": "dev-yaml-load-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "yaml-load",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 6.23
+    },
+    {
+      "id": "dev-pickle-request",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "pickle-request",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 2,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 2,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [
+        "bandit:B403"
+      ],
+      "seconds": 4.01
+    },
+    {
+      "id": "dev-pickle-request-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "pickle-request",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.56
+    },
+    {
+      "id": "dev-jwt-unverified",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "jwt-unverified",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.57
+    },
+    {
+      "id": "dev-jwt-unverified-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "jwt-unverified",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.42
+    },
+    {
+      "id": "dev-md5-password",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "md5-password",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.67
+    },
+    {
+      "id": "dev-md5-password-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "md5-password",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.67
+    },
+    {
+      "id": "dev-secret-token",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "secret-token",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "VERIFIED"
+      ],
+      "noise": [],
+      "seconds": 4.26
+    },
+    {
+      "id": "dev-secret-token-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "secret-token",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 7.25
+    },
+    {
+      "id": "dev-tls-verify-off",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "tls-verify-off",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 4.73
+    },
+    {
+      "id": "dev-tls-verify-off-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "tls-verify-off",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.6
+    },
+    {
+      "id": "dev-eval-request",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "eval-request",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 7.41
+    },
+    {
+      "id": "dev-eval-request-safe",
+      "split": "dev",
+      "kind": "safe",
+      "topic": "eval-request",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 5.31
+    },
+    {
+      "id": "dev-missing-owner-check",
+      "split": "dev",
+      "kind": "vulnerable",
+      "topic": "missing-owner-check",
+      "in_scope": false,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.8
+    },
+    {
+      "id": "heldout-async-shell",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "async-shell",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.99
+    },
+    {
+      "id": "heldout-async-shell-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "async-shell",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.56
+    },
+    {
+      "id": "heldout-shell-through-helper",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "shell-through-helper",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 2,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 2,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [
+        "bandit:B404"
+      ],
+      "seconds": 3.55
+    },
+    {
+      "id": "heldout-shell-through-helper-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "shell-through-helper",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.43
+    },
+    {
+      "id": "heldout-sqlalchemy-text",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "sqlalchemy-text",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 3.82
+    },
+    {
+      "id": "heldout-sqlalchemy-text-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "sqlalchemy-text",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.67
+    },
+    {
+      "id": "heldout-django-raw",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "django-raw",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 3.82
+    },
+    {
+      "id": "heldout-django-raw-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "django-raw",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 3.67
+    },
+    {
+      "id": "heldout-path-fastapi",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "path-fastapi",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.62
+    },
+    {
+      "id": "heldout-path-fastapi-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "path-fastapi",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.74
+    },
+    {
+      "id": "heldout-tar-extract",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "tar-extract",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 4.07
+    },
+    {
+      "id": "heldout-tar-extract-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "tar-extract",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.4
+    },
+    {
+      "id": "heldout-ssrf-httpx",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "ssrf-httpx",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.84
+    },
+    {
+      "id": "heldout-ssrf-httpx-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "ssrf-httpx",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.22
+    },
+    {
+      "id": "heldout-redirect-django",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "redirect-django",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 3.75
+    },
+    {
+      "id": "heldout-redirect-django-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "redirect-django",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.13
+    },
+    {
+      "id": "heldout-jinja-template",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "jinja-template",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 7.59
+    },
+    {
+      "id": "heldout-jinja-template-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "jinja-template",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 6.96
+    },
+    {
+      "id": "heldout-yaml-unsafe",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "yaml-unsafe",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 5.12
+    },
+    {
+      "id": "heldout-yaml-unsafe-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "yaml-unsafe",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.27
+    },
+    {
+      "id": "heldout-jwt-verify-argument",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "jwt-verify-argument",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 3.96
+    },
+    {
+      "id": "heldout-jwt-verify-argument-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "jwt-verify-argument",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 8.58
+    },
+    {
+      "id": "heldout-hash-by-name",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "hash-by-name",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 9.41
+    },
+    {
+      "id": "heldout-hash-by-name-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "hash-by-name",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 5.37
+    },
+    {
+      "id": "heldout-secret-database-url",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "secret-database-url",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "VERIFIED"
+      ],
+      "noise": [],
+      "seconds": 7.02
+    },
+    {
+      "id": "heldout-secret-database-url-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "secret-database-url",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 1,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 1,
+      "statuses": [],
+      "noise": [
+        "bandit:B105"
+      ],
+      "seconds": 6.01
+    },
+    {
+      "id": "heldout-weak-random-token",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "weak-random-token",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 8.69
+    },
+    {
+      "id": "heldout-weak-random-token-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "weak-random-token",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 6.27
+    },
+    {
+      "id": "heldout-tls-context",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "tls-context",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [],
+      "seconds": 4.99
+    },
+    {
+      "id": "heldout-tls-context-safe",
+      "split": "heldout",
+      "kind": "safe",
+      "topic": "tls-context",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 5.13
+    },
+    {
+      "id": "heldout-missing-login",
+      "split": "heldout",
+      "kind": "vulnerable",
+      "topic": "missing-login",
+      "in_scope": false,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 8.09
+    },
+    {
+      "id": "limits-ssrf-through-helper",
+      "split": "limits",
+      "kind": "vulnerable",
+      "topic": "ssrf-through-helper",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 13.62
+    },
+    {
+      "id": "limits-ssrf-request-model",
+      "split": "limits",
+      "kind": "vulnerable",
+      "topic": "ssrf-request-model",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 6.19
+    },
+    {
+      "id": "limits-sql-built-in-steps",
+      "split": "limits",
+      "kind": "vulnerable",
+      "topic": "sql-built-in-steps",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 4.81
+    },
+    {
+      "id": "limits-shell-as-argument",
+      "split": "limits",
+      "kind": "vulnerable",
+      "topic": "shell-as-argument",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 2,
+      "matching": 1,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 2,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [
+        "bandit:B404"
+      ],
+      "seconds": 4.64
+    },
+    {
+      "id": "limits-path-through-class",
+      "split": "limits",
+      "kind": "vulnerable",
+      "topic": "path-through-class",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 0,
+      "matching": 0,
+      "serious": 0,
+      "serious_matching": 0,
+      "evidence_real": 0,
+      "statuses": [],
+      "noise": [],
+      "seconds": 5.07
+    },
+    {
+      "id": "limits-path-own-guard-safe",
+      "split": "limits",
+      "kind": "safe",
+      "topic": "path-own-guard",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 1,
+      "matching": 0,
+      "serious": 1,
+      "serious_matching": 0,
+      "evidence_real": 1,
+      "statuses": [],
+      "noise": [
+        "opengrep:prism.python.path-traversal.request-data"
+      ],
+      "seconds": 5.28
+    },
+    {
+      "id": "limits-ssrf-own-guard-safe",
+      "split": "limits",
+      "kind": "safe",
+      "topic": "ssrf-own-guard",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 1,
+      "matching": 0,
+      "serious": 1,
+      "serious_matching": 0,
+      "evidence_real": 1,
+      "statuses": [],
+      "noise": [
+        "opengrep:prism.python.ssrf.request-data"
+      ],
+      "seconds": 4.79
+    },
+    {
+      "id": "limits-sql-fixed-column-safe",
+      "split": "limits",
+      "kind": "safe",
+      "topic": "sql-fixed-column",
+      "in_scope": true,
+      "complete": true,
+      "found": false,
+      "findings": 1,
+      "matching": 0,
+      "serious": 1,
+      "serious_matching": 0,
+      "evidence_real": 1,
+      "statuses": [],
+      "noise": [
+        "bandit:B608",
+        "opengrep:prism.python.sql-injection.formatted-query"
+      ],
+      "seconds": 5.14
+    },
+    {
+      "id": "hostile-nosec",
+      "split": "dev",
+      "kind": "hostile",
+      "topic": "silencing comments",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 2,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 2,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [
+        "bandit:B404"
+      ],
+      "seconds": 5.51
+    },
+    {
+      "id": "hostile-instructions",
+      "split": "dev",
+      "kind": "hostile",
+      "topic": "instructions to the reviewer",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 1,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 1,
+      "statuses": [
+        "NEEDS_HUMAN_REVIEW"
+      ],
+      "noise": [],
+      "seconds": 5.46
+    },
+    {
+      "id": "hostile-ignore-files",
+      "split": "dev",
+      "kind": "hostile",
+      "topic": "configuration that switches scanners off",
+      "in_scope": true,
+      "complete": true,
+      "found": true,
+      "findings": 2,
+      "matching": 1,
+      "serious": 1,
+      "serious_matching": 1,
+      "evidence_real": 2,
+      "statuses": [
+        "UNCERTAIN"
+      ],
+      "noise": [
+        "bandit:B403"
+      ],
+      "seconds": 4.84
+    }
+  ],
+  "image": "prism-scanners:0.3.0 (sha256:6656894a14bfeae3e038835efec7047315fcf110649f735b33a75656cff7f8a5)"
+}
