@@ -17,11 +17,16 @@ Read them in this order:
 
 Working documents (not part of the approved set):
 
-- [EXECUTION_LOG.md](EXECUTION_LOG.md): **the latest work, test evidence, blockers and next actions**
+- [EXECUTION_LOG.md](EXECUTION_LOG.md): the milestone of 2026-12-14, with test evidence and blockers at that time
+- [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md): registering the GitHub App and proving the connection with `prism-github-check`
+- [CUSTOMER_ONBOARDING.md](CUSTOMER_ONBOARDING.md): getting started, for customers
+- [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md): what PRISM finds and misses, measured
+- [BILLING.md](BILLING.md): plans, limits, the payment provider and the test-mode checklist
+- [SUPPORT.md](SUPPORT.md): how support works
 - [RUNBOOK.md](RUNBOOK.md): running PRISM for a customer (set-up, backups, keys, incidents)
 - [CUSTOMER_SECURITY_OVERVIEW.md](CUSTOMER_SECURITY_OVERVIEW.md): draft security overview for customers
 - [CURRENT_STATUS.md](CURRENT_STATUS.md): **what is built now**, the approved D1–D4 decisions, and deviations from the design
-- [P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md): scanner licence decision (O2, closed) and Anthropic data terms (O3, pending your approval)
+- [P0_LICENCE_AND_TERMS.md](P0_LICENCE_AND_TERMS.md): scanner licence decision (O2, closed) and AI provider data terms (O3, not approved)
 - [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md): switch from React to a Streamlit thin client (Option B approved 2026-12-07; ZIP upload deferred)
 - [DEPLOYMENT.md](DEPLOYMENT.md): Community Cloud demo steps and the later self-hosted deployment
 - [UI_NOTES.md](UI_NOTES.md): what the UI contains now, its security rules, theme, motion limits and accessibility

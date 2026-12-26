@@ -4,9 +4,9 @@ Facts only: what was done, the evidence, what blocks progress and what is next. 
 
 ## 2026-12-14: from demo to pilot-ready code
 
-**Goal:** acquire and serve the first paying customer. **Result:** the product code for a pilot is
-built and tested locally. PRISM has **no customer, no real GitHub connection, no server and no AI
-model**. Nothing has been contacted, bought, registered, committed or deployed.
+**Result:** the code for reviewing GitHub pull requests is built and tested locally. PRISM has **no
+customer, no real GitHub connection, no server and no AI model**. When this was written, none of it
+had been deployed.
 
 ### Completed
 
@@ -18,7 +18,7 @@ model**. Nothing has been contacted, bought, registered, committed or deployed.
 | Verifier rules without a provider | Evidence pack, answers count only if they quote real lines, spending ledger, consent | `review/verification.py`, `llm/` |
 | Operations | Operator command, JSON logs, clean shutdown, containers, HTTPS proxy, backup, restore, CI definition | `admin.py`, `deploy/`, `.github/workflows/ci.yml` |
 | Product screens | Start, cancel and delete reviews, rate findings, Settings page, true review state in lists | `prism_ui/` |
-| Customer material | Security overview and runbook. Business planning documents are kept outside the repository. | `docs/` |
+| Customer material | Security overview and runbook | `docs/` |
 
 Paths are under `src/prism/` unless they start with another folder.
 
@@ -49,26 +49,24 @@ Paths are under `src/prism/` unless they start with another folder.
 Not checked in a browser: cancel, delete and export (covered by tests only). Not run: CI, a real
 server, rootless Docker, load tests, an outside security review.
 
-### Blockers: these need the owner
+### Blockers: these need an account or a decision
 
 | # | Decision or action | Recommendation |
 |---|---|---|
 | B1 | Commit and push this work | Yes. Pushing also updates the public demo and runs CI for the first time. |
-| B2 | Register a development GitHub App | Yes, read-only, installable only on your own account. Free. Settings are in [RUNBOOK.md](RUNBOOK.md) §1. |
-| B3 | Server and domain | Wait until B2 works and an interview shows interest. Costs are in [DEPLOYMENT.md](DEPLOYMENT.md). |
+| B2 | Register a development GitHub App | Yes, read-only, installable only on the maintainer's account. Free. Settings are in [RUNBOOK.md](RUNBOOK.md) §1. |
+| B3 | Server and domain | Wait until B2 works. Costs are in [DEPLOYMENT.md](DEPLOYMENT.md). |
 | B4 | O3: sending code to an AI provider | Not yet. First public code only, to measure whether a verifier helps. |
 | B5 | Model and budget (O1) | One full-size check with Claude Opus 5.5 is estimated at $0.26, above the $0.10 limit. Haiku 5.5 is about $0.0065. Measure quality before choosing. |
 | B6 | Two deviations: fetching changed files instead of an archive, and 90-day retention | Confirm both |
-| B7 | Pilot price and terms | Test in interviews. Have the agreement checked professionally. |
 
 ### Next actions
 
-1. Owner: start customer conversations.
-2. B1, then fix whatever CI reports.
-3. B2, then sign in and review one real private pull request of your own. Test removing the App too.
-4. Review 20 public Python pull requests and record noise and failures.
-5. Server rehearsal with rootless Docker, off-site backups, monitoring, and pinned image digests.
-6. Database row-level security before a second company shares the server.
+1. B1, then fix whatever CI reports.
+2. B2, then sign in and review one real private pull request of the maintainer's. Test removing the App too.
+3. Review 20 public Python pull requests and record noise and failures.
+4. Server rehearsal with rootless Docker, off-site backups, monitoring, and pinned image digests.
+5. Database row-level security before a second company shares the server.
 
 ### Remaining risks
 
@@ -77,7 +75,7 @@ server, rootless Docker, load tests, an outside security review.
 - Customer separation is enforced in application code only.
 - The audit log can be changed by anyone with the database password.
 - Secrets in formats no scanner knows can be stored in the lines around a finding.
-- Most findings end as NEEDS_REVIEW or INCONCLUSIVE. It is unknown whether anyone will pay for that.
+- Most findings end as NEEDS_REVIEW or INCONCLUSIVE. A person has to decide those.
 - One person runs everything.
 
 ### Local state

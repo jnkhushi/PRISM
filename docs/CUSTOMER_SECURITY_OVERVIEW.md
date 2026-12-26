@@ -1,6 +1,6 @@
 # PRISM: security overview for customers
 
-Updated 2026-12-14. **Draft. Review it against the real deployment before sending it.** PRISM
+Updated 2026-12-15. **Draft. Review it against the real deployment before sending it.** PRISM
 holds no security certification and has had no outside security audit.
 
 ## What PRISM can access
@@ -29,17 +29,20 @@ holds no security certification and has had no outside security audit.
 | File names, commit IDs, pull request titles and review history | Same |
 | GitHub user names, IDs and encrypted sign-in tokens | Until the person disconnects or deletes their account |
 | Security log: who did what, with shortened IP addresses and no code | 1 year |
+| Members and roles, plan, invoices, number of reviews | Until the workspace is deleted; usage at most 400 days |
 | Backups of all of the above | 7 days. Deleted data stays in backups until they expire. |
 
 Secrets that the scanners detect are masked before anything is stored. A secret that no scanner
 recognises could still appear in the stored lines around another finding.
 
 You can export or permanently delete a repository's reviews in Settings (repository
-administrators), and any person can disconnect or delete their account.
+administrators). An owner can delete the whole workspace. Any person can disconnect or delete their
+account. If the App is uninstalled, the data is deleted after 30 days.
 
 ## How it is protected
 
-HTTPS only; encrypted GitHub tokens; sign-in through GitHub; a database with no internet access;
+HTTPS only; encrypted GitHub tokens; sign-in through GitHub; a database with no internet access that
+keeps customers apart by itself, as a second check behind PRISM's own;
 scanners without network, with limited memory, time and permissions; a web page process that holds
 no secrets.
 
@@ -49,7 +52,7 @@ no secrets.
 - It runs on one server. Disk encryption and off-site backups depend on the final hosting choice.
 - **PRISM misses vulnerabilities. Zero findings does not mean the code is secure.**
 - It checks Python code patterns and secrets in changed files. It does not check dependencies,
-  does not follow data between files, and does not replace a penetration test or your own review.
+  follows data only inside one function, does not check permissions, and does not replace a penetration test or your own review.
 
 ## Who else handles the data
 
