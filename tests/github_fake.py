@@ -141,6 +141,18 @@ class FakeGitHub:
         self.compare_files: list[dict[str, Any]] = []
         self.tree_truncated = False
         self.grants_revoked: list[str] = []
+        # What GitHub tells the App itself about its installations: ID -> suspended or not.
+        self.app_installations: dict[int, bool] = {}
+        # The App's own registration, and the repositories the last App token was limited to.
+        self.app: dict[str, Any] = {
+            "id": 1,
+            "slug": "prism-test",
+            "name": "PRISM Test",
+            "permissions": {"contents": "read", "metadata": "read", "pull_requests": "read"},
+            "events": [],
+        }
+        self.token_repos: list[dict[str, Any]] = []
+        self.tokens_revoked: list[str] = []
         # Force a response for a path, e.g. {"/repos/acme/app/pulls": httpx.Response(404)}.
         self.overrides: dict[str, httpx.Response] = {}
 
@@ -188,13 +200,41 @@ class FakeGitHub:
         if path == f"/applications/{CLIENT_ID}/grant" and request.method == "DELETE":
             self.grants_revoked.append(json.loads(request.content)["access_token"])
             return httpx.Response(204)
-        if re.fullmatch(r"/app/installations/(\d+)/access_tokens", path):
+        if path == f"/applications/{CLIENT_ID}/token" and request.method == "DELETE":
+            self.tokens_revoked.append(json.loads(request.content)["access_token"])
+            return httpx.Response(204)
+        if path == "/app":
+            return httpx.Response(200, json=self.app)
+        if path == "/app/installations":
+            return self._page(request, self.installations, key=None)
+        if match := re.fullmatch(r"/repos/([^/]+/[^/]+)/installation", path):
+            for item in self.installations:
+                names = {r["full_name"].lower() for r in self.repos.get(item["id"], [])}
+                if match[1].lower() in names:
+                    return httpx.Response(200, json=item)
+            return httpx.Response(404)
+        if path == "/installation/repositories":
+            return self._page(request, self.token_repos, key="repositories")
+        if match := re.fullmatch(r"/app/installations/(\d+)", path):
+            known = int(match[1])
+            if known not in self.app_installations:
+                return httpx.Response(404)
+            suspended = "2026-12-14T00:00:00Z" if self.app_installations[known] else None
+            return httpx.Response(200, json={"id": known, "suspended_at": suspended})
+        if match := re.fullmatch(r"/app/installations/(\d+)/access_tokens", path):
+            asked = json.loads(request.content)
+            self.token_repos = [
+                r
+                for r in self.repos.get(int(match[1]), [])
+                if r["id"] in asked.get("repository_ids", [])
+                or r["full_name"].split("/")[1] in asked.get("repositories", [])
+            ]
             return httpx.Response(
                 201,
                 json={
                     "token": INSTALLATION_TOKEN,
                     "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
-                    "permissions": json.loads(request.content)["permissions"],
+                    "permissions": asked["permissions"],
                 },
             )
         if match := re.fullmatch(r"/repos/[^/]+/[^/]+/compare/(\w+)\.\.\.(\w+)", path):

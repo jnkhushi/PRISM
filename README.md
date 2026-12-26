@@ -63,9 +63,9 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | Language and packaging | Python 3.14, uv |
 | API | FastAPI, httpx, PyJWT, `cryptography` (AES-256-GCM) |
 | Data | PostgreSQL 16 (Docker), SQLAlchemy 2, Alembic |
-| UI | Streamlit 1.68 with a custom dark theme ("Obsidian Signal") |
+| UI | Streamlit 1.68 with a custom dark theme ("Violet Refraction") |
 | Quality | pytest, ruff, mypy, pre-commit |
-| Scanners | Docker image `prism-scanners:0.2.0`: Bandit 1.9.4 (hash-pinned), Opengrep 2.1.0 with PRISM's own rules, Gitleaks 8.30.1 (checksummed) |
+| Scanners | Docker image `prism-scanners:0.3.0`: Bandit 1.9.4 (hash-pinned), Opengrep 2.1.0 with PRISM's own rules, Gitleaks 8.30.1 (checksummed) |
 | Planned | OSV-Scanner; structured LLM agents (opt-in, after O3) |
 
 ## Current status
@@ -81,7 +81,10 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | Scanner image (`scanners-image/`) | Pinned base image, hash-pinned Bandit, checksummed Opengrep and Gitleaks binaries, PRISM-owned Opengrep rules (no Semgrep registry rules) |
 | Job queue and worker (`prism-worker`) | Postgres queue with `SKIP LOCKED`, leases, retry and failure. No Redis or Celery. |
 | Review API (`/api/audits/...`) | Reviews of GitHub pull requests, readable only by people who can currently open the repository. Fixture reviews are readable only by the requester. Others get 404. CSRF on every change. Tested against a simulated GitHub. |
-| Workspaces and data control | One workspace per GitHub account, daily limits, cancel, delete, export, disconnect, 90-day retention |
+| Workspaces and data control | One workspace per GitHub account, with owners, admins and members; daily limits, cancel, delete, export, disconnect, retention set per workspace |
+| GitHub webhooks | Signed, safe to repeat or reorder, with an hourly check as backup. Tested with generated deliveries, not real ones |
+| Plans and billing | Monthly review limits, invoices recorded by hand, and online payment through a provider in **test mode only**. No payment account exists: [BILLING.md](docs/BILLING.md) |
+| Database access | The API and worker sign in with limited rights, and row-level security keeps customers apart |
 | Operations | `prism-admin`, production containers in [`deploy/`](deploy), backup and restore, [runbook](docs/RUNBOOK.md). Rehearsed locally, not on a server. |
 | Review UI | Sample PR, live progress from real events, findings with evidence and rule traces, dashboard, export |
 | Public demo | Runs the real engine in the visitor's session; only the scanner step is replayed from a recorded real run |
@@ -102,7 +105,7 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | OSV-Scanner (dependency vulnerabilities) | 2 |
 | LLM agents (external model calls are **off**: `PRISM_LLM_ENABLED=false`, pending decision O3) | 4–5 |
 | A connected AI verifier (its rules exist, no model does) | 6 |
-| Evaluation (precision, recall, false-positive rate). No metrics are shown or claimed. | 7 |
+| Evaluation on real pull requests. Synthetic examples are measured: [results](docs/EVALUATION_RESULTS.md) | 7 |
 | A hosted service for customers | 8 |
 
 The full plan is in [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
@@ -135,7 +138,7 @@ All screenshots were captured from the running application in demo mode. Reposit
 | ![Sample pull request](docs/screenshots/11-sample-pr.jpg) **Sample pull request (fixture)** | ![Review progress](docs/screenshots/06-review-progress.jpg) **Review progress from real pipeline events** |
 | ![Findings](docs/screenshots/07-findings.jpg) **Findings after evidence check, dedupe and verdicts** | ![Finding detail](docs/screenshots/12-finding-detail.jpg) **Finding detail: reason, exact lines, what was checked** |
 | ![Export](docs/screenshots/09-export.jpg) **JSON and Markdown export** | ![Open pull requests](docs/screenshots/03-pull-requests.jpg) **Open pull requests (fictional)** |
-| ![Dashboard](docs/screenshots/05-dashboard.jpg) **Dashboard** | ![Evaluation](docs/screenshots/08-evaluation.jpg) **Evaluation (no runs, no metrics)** |
+| ![Dashboard](docs/screenshots/05-dashboard.jpg) **Dashboard** | ![Evaluation](docs/screenshots/08-evaluation.jpg) **Evaluation (results and weak spots)** |
 | ![Repositories](docs/screenshots/02-repositories.jpg) **Repositories** | ![Pull request detail](docs/screenshots/04-pull-request.jpg) **Pull request detail and audit scope** |
 
 <img src="docs/screenshots/10-mobile.jpg" alt="PRISM on a phone-sized screen" width="240">
@@ -199,7 +202,7 @@ $env:PRISM_UI_DEMO_MODE = "true"; uv run prism-ui
 Build the scanner image once. It downloads pinned, checksummed tools at build time only; scans run with the network disabled.
 
 ```powershell
-docker build -t prism-scanners:0.2.0 scanners-image
+docker build -t prism-scanners:0.3.0 scanners-image
 ```
 
 Run the fixture review from the command line, with real Docker scanners:
@@ -218,6 +221,8 @@ uv run prism-worker               # add --once to process waiting jobs and exit
 
 Starting a review through the API needs a signed-in user, so it needs the GitHub App. Until it is registered, the path is exercised by integration tests against Postgres and a simulated GitHub (`tests/test_github_reviews.py`). A new workspace must be activated once: `uv run prism-admin activate <github-account>`.
 
+Once the App is registered, `uv run prism-github-check --repo owner/name` checks it against the real GitHub, without a database or Docker: [docs/GITHUB_APP_SETUP.md](docs/GITHUB_APP_SETUP.md).
+
 Tests that need Postgres use a separate `prism_test` database. Create it once:
 
 ```powershell
@@ -227,23 +232,13 @@ docker compose exec postgres createdb -U prism prism_test
 Use `127.0.0.1` rather than `localhost`: on Windows, `localhost` tries IPv6 first, and Docker publishes Postgres on IPv4 only.
 
 <details>
-<summary>Maintainer's Windows setup (everything on D:)</summary>
+<summary>Windows notes</summary>
 
-The maintainer's C: drive is nearly full, so every tool, cache and data folder lives on D:.
-
-| Tool | Version | Location |
-|---|---|---|
-| Git for Windows (portable) | 2.56.1 | `D:\Development\Git` |
-| Docker Desktop (per-user, WSL 2) | 4.101.0, Engine 29.10.1 | program `D:\Development\Docker`, data `D:\DockerData` |
-| Python + uv | 3.14.6 / 0.11.28 | Python on C: (pre-existing), caches on D: |
-| PostgreSQL 16 (container) | 16 | data `D:\PRISM\data\postgres` |
-
-These user environment variables point under `D:\Development`:
-
-- `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `UV_TOOL_DIR`
-- `PRE_COMMIT_HOME`
-- `npm_config_cache`, `npm_config_prefix`
-- `TEMP`, `TMP`
+- Docker Desktop with WSL 2 runs Postgres and the scanner image.
+- Postgres keeps its data in `PRISM_POSTGRES_DATA_DIR` (default `./data/postgres`, which is git-ignored).
+  Point it at another drive if the system drive is short of space.
+- uv and pre-commit caches can be moved the same way with `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`,
+  `UV_TOOL_DIR` and `PRE_COMMIT_HOME`.
 
 </details>
 
@@ -257,6 +252,9 @@ All variables are listed with comments in [.env.example](.env.example). Never co
 | `PRISM_GITHUB_APP_CLIENT_ID`, `PRISM_GITHUB_APP_CLIENT_SECRET`, `PRISM_GITHUB_APP_PRIVATE_KEY_FILE`, `PRISM_GITHUB_APP_SLUG` | API | GitHub App credentials. Keep the key file outside the repo. |
 | `PRISM_GITHUB_OAUTH_REDIRECT_URL`, `PRISM_UI_BASE_URL` | API | OAuth callback, and where users land after sign-in |
 | `PRISM_SESSION_SECRET`, `PRISM_TOKEN_ENCRYPTION_KEY`, `PRISM_SESSION_COOKIE_SECURE` | API | Session HMAC key, token encryption key, and the Secure cookie flag (true outside local http) |
+| `PRISM_GITHUB_WEBHOOK_SECRET` | API | Checks GitHub's webhooks. Optional |
+| `PRISM_BILLING_*` | API, worker | Payment provider in test mode. Off by default: [BILLING.md](docs/BILLING.md) |
+| `PRISM_SUPPORT_EMAIL` | API | Shown on the Help page |
 | `PRISM_LLM_ENABLED` | API | External model calls. Default `false`. |
 | `PRISM_SCANNER_MODE`, `PRISM_SCANNER_IMAGE`, `PRISM_SCANNER_TIMEOUT_SECONDS`, `PRISM_WORKSPACE_DIR` | Worker | `docker` (default) or `recorded`, the image tag, the container timeout, and where read-only workspaces are created |
 | `PRISM_WORKER_POLL_SECONDS`, `PRISM_JOB_LEASE_SECONDS` | Worker | Queue polling interval and job lease length |
@@ -297,7 +295,7 @@ The real product runs on one Linux server from [`deploy/`](deploy). It is not ho
 | 4 | LLM runtime and a single reviewer (Baseline B) | Planned |
 | 5 | Specialised agents and deduplication (Baseline C) | Planned |
 | 6 | Independent verification (Configuration D) | Partial: deterministic evidence gate and verdict rules working; verifier agent not built |
-| 7 | Evaluation on a versioned dataset | Planned |
+| 7 | Evaluation on a versioned dataset | Partial: 73 synthetic examples measured; no real pull requests yet |
 | 8 | Hardening and self-hosted deployment | Partial: containers, backups and runbook ready; no server yet |
 | 9 | Optional publishing of a reviewed result to GitHub, with preview and confirmation | Planned |
 
@@ -310,7 +308,7 @@ Details are in [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 - **`assert` notes in test files are dropped,** and each report says how many.
 - **The live site is a demo.** Its repositories are fictional. Its sample review runs the real engine, but replays the scanner step from a recorded run. It holds no secrets and makes no GitHub or API calls.
 - **No LLM agents and no independent verifier.** Most findings therefore stay NEEDS_REVIEW or INCONCLUSIVE. That is the honest outcome of scanner-only rules, not a tuning choice.
-- **No evaluation metrics.** PRISM makes no accuracy, precision or recall claims.
+- **Measured on synthetic examples only.** PRISM finds 1 of 5 deliberately hard cases and reports correct code with hand-written guards. Nothing is known about its accuracy on real repositories. See [EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md).
 - **The demo keeps its "signed-in" state per browser tab.** Opening a deep link in a new tab shows the landing page.
 - **Community Cloud overrides some Streamlit settings.** For example, it turns its own XSRF protection off and usage statistics on. This is acceptable for the demo only.
 

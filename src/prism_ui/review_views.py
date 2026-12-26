@@ -10,7 +10,7 @@ Markdown get string literals (NFR-SEC-9, enforced by test_ui_boundary).
 import hashlib
 import uuid
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 
 import streamlit as st
 
@@ -19,6 +19,7 @@ from prism_ui import components as ui
 from prism_ui import session
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.guidance import GUIDANCE, OTHER_LABEL, category_label
+from prism_ui.help_view import get_started
 from prism_ui.settings import get_ui_settings
 from prism_ui.verdicts import DISPLAY_ORDER, VERDICTS, present
 
@@ -47,6 +48,12 @@ STATUS_TONES: dict[str, ui.Tone] = {
     "QUEUED": "info",
     "CANCELLED": "neutral",
 }
+FILE_STATES = {
+    "added": "New file",
+    "modified": "Changed",
+    "removed": "Removed",
+    "renamed": "Renamed",
+}
 SCANNER_MODES = {
     "RECORDED": "Replayed from a recorded run of the real image",
     "DOCKER": "Ran in Docker for this review",
@@ -64,10 +71,7 @@ SCANNER_PLAN = {
 
 
 def _go(**params: str) -> None:
-    st.query_params.clear()
-    for key, value in params.items():
-        st.query_params[key] = value
-    st.rerun()
+    session.open_page(params)
 
 
 def fixture_notice() -> None:
@@ -145,7 +149,8 @@ def sample_view(client: PrismApi, me: MeResponse) -> None:
         st.text(f"{fixture.repository} #{fixture.number} · head {fixture.head_sha[:12]}")
         with st.container(key="prism-title-sample"):
             st.text(fixture.title)
-        st.text(f"{fixture.head_ref} → {fixture.base_ref}")
+        with st.container(key="prism-branch-sample"):
+            st.text(f"{fixture.head_ref} → {fixture.base_ref}")
         ui.badges(("Fixture: not a GitHub pull request", "warn"), ("Python changes", "info"))
     ui.metrics(
         ui.Metric("Changed files", len(fixture.files)),
@@ -158,11 +163,14 @@ def sample_view(client: PrismApi, me: MeResponse) -> None:
         _run_panel(client, me)
     with main:
         ui.section("Changed files", "Diffs computed from the fixture's base and head trees.")
-        for changed in fixture.files:
-            st.text(
-                f"{changed.path}  ({changed.status}, +{changed.additions} -{changed.deletions})"
-            )
-            st.code(changed.diff or "(no diff)", language="diff")
+        for n, changed in enumerate(fixture.files, start=1):
+            with st.container(key=f"prism-file-{n}"):
+                with st.container(key=f"prism-head-{n}", horizontal=True):
+                    st.text(changed.path, width="stretch")
+                    ui.diffstat(
+                        changed.additions, changed.deletions, FILE_STATES.get(changed.status)
+                    )
+                st.code(changed.diff or "(no diff)", language="diff")
 
 
 def _run_panel(client: PrismApi, me: MeResponse) -> None:
@@ -181,11 +189,45 @@ def _run_panel(client: PrismApi, me: MeResponse) -> None:
             ui.notice("The review could not start", "The API refused the request.", "danger")
             st.text(exc.title)
             return
+        watch(audit.id)
         _go(view="review", audit=audit.id)
     fixture_notice()
 
 
 # --- Review progress -------------------------------------------------------------------------
+
+
+def watch(audit_id: str) -> None:
+    """Remember that this person started the review, so its stages count as news to them."""
+    st.session_state[f"prism_watch_{audit_id}"] = True
+
+
+def _news(audit: AuditOut, states: list[tuple[str, ui.StageState]]) -> tuple[set[str], bool]:
+    """Which stages changed since they were last shown, and whether the review ended in view.
+
+    Movement follows recorded events: opening an old review animates nothing, and a page that
+    refreshes without a change keeps what it had (the same HTML, so nothing replays).
+    """
+    key, visit = f"prism_seen_{audit.id}", session.visits()
+    now = dict(states)
+    seen = st.session_state.get(key)
+    if seen is not None and seen["states"] == now:
+        if seen["visit"] != visit:
+            seen = {"states": now, "visit": visit, "changed": set(), "ended": False}
+    else:
+        watched = bool(st.session_state.pop(f"prism_watch_{audit.id}", False))
+        before = seen["states"] if seen is not None else {}
+        news = seen is not None or watched
+        seen = {
+            "states": now,
+            "visit": visit,
+            "changed": {
+                name for name, state in states if news and state != before.get(name, "pending")
+            },
+            "ended": news and audit.status in ("COMPLETED", "PARTIAL"),
+        }
+    st.session_state[key] = seen
+    return seen["changed"], seen["ended"]
 
 
 def _stage_states(audit: AuditOut) -> list[tuple[str, ui.StageState]]:
@@ -244,12 +286,11 @@ def review_view(client: PrismApi, me: MeResponse) -> None:
             except ApiError as exc:
                 ui.notice("Could not refresh this review", exc.detail or exc.title, "warn")
                 return
-            _progress(live, me, audit)
-        if audit.status in TERMINAL:
-            # Stop polling: rerun the page once so the fragment is not scheduled again.
-            if not st.session_state.get(f"prism_done_{audit_id}"):
+            if audit.status in TERMINAL:
+                # Stop polling: rerun the page once so the fragment is not scheduled again.
                 st.session_state[f"prism_done_{audit_id}"] = True
                 st.rerun()
+            _progress(live, me, audit)
 
     if st.session_state.get(f"prism_done_{audit_id}"):
         _progress(client, me, client.audit(audit_id))
@@ -259,8 +300,10 @@ def review_view(client: PrismApi, me: MeResponse) -> None:
 
 def _progress(client: PrismApi, me: MeResponse, audit: AuditOut) -> None:
     _identity(audit)
+    states = _stage_states(audit)
+    changed, ended = _news(audit, states)
     with st.container(key="prism-panel-pipeline"):
-        ui.pipeline_stepper(_stage_states(audit), _stage_timings(audit))
+        ui.pipeline_stepper(states, _stage_timings(audit), changed)
 
     if audit.status == "COMPLETED":
         ui.notice("Review completed", "Every stage finished and every scanner ran.", "ok")
@@ -283,13 +326,18 @@ def _progress(client: PrismApi, me: MeResponse, audit: AuditOut) -> None:
         ui.notice("Review running", "This page refreshes every two seconds.", "info")
 
     if audit.status in ("COMPLETED", "PARTIAL"):
-        ui.section("Outcome", "Counts by verdict. Zero findings never means secure.")
-        ui.verdict_bar(audit.counts)
-        with st.container(horizontal=True):
-            if st.button("View findings", type="primary"):
-                _go(view="findings", audit=audit.id)
-            if st.button("Export report"):
-                _go(view="export", audit=audit.id)
+        with st.container(key="prism-panel-outcome"):
+            ui.section("Outcome", "Counts by verdict. Zero findings never means secure.")
+            ui.spectrum(audit.counts, "fresh" if ended else "lit")
+            with st.container(horizontal=True):
+                if st.button("View findings", type="primary"):
+                    _go(view="findings", audit=audit.id)
+                if st.button("Export report"):
+                    _go(view="export", audit=audit.id)
+    elif audit.status in ("QUEUED", "RUNNING"):
+        with st.container(key="prism-panel-outcome"):
+            ui.section("Outcome", "No verdict exists until every stage has finished.")
+            ui.spectrum({}, "working" if audit.status == "RUNNING" else "dark")
 
     _manage(client, me, audit)
     with st.container(key="prism-split-review"):
@@ -348,12 +396,16 @@ def _run_records(audit: AuditOut) -> None:
             },
             hide_index=True,
             width="stretch",
+            height="content",
         )
 
 
 def _provenance(audit: AuditOut) -> None:
     ui.section("Provenance", "Where the scanner results came from.")
-    scanner_mode_notice(audit.scanner_mode)
+    if audit.scanners:
+        scanner_mode_notice(audit.scanner_mode)
+    else:
+        st.caption("This review has no recorded scanner runs.")
     if audit.toolchain:
         ui.facts(
             ("Scanner mode", audit.toolchain.get("scanner_mode", "")),
@@ -372,8 +424,9 @@ def _provenance(audit: AuditOut) -> None:
             st.text(f"• {item}")
     if audit.not_checked:
         ui.section("Not checked", "Limits of this review, stated so nothing is assumed.")
-        for item in audit.not_checked:
-            st.text(f"• {item}")
+        with st.container(key="prism-notes"):
+            for item in audit.not_checked:
+                st.text(item)
 
 
 # --- Findings -------------------------------------------------------------------------------
@@ -415,37 +468,59 @@ def findings_view(client: PrismApi, me: MeResponse) -> None:
             "that the code is secure.",
         )
         return
-    ui.verdict_bar(audit.counts)
-    added = sum(f.introduced for f in items)
-    ui.metrics(
-        ui.Metric("On lines this PR adds", added, hint="Listed first"),
-        ui.Metric("Already there before", len(items) - added, hint="In files this PR touches"),
-    )
-    shown = _filtered(items)
+    shown = sorted(_filtered(items), key=lambda f: (not f.introduced, *_weight(f)))
     if not shown:
         ui.notice("Nothing matches these filters", "Change a filter or the search.", "neutral")
         return
     wanted = st.query_params.get("finding")
     selected = next((f for f in shown if f.public_id == wanted), shown[0])
-    with st.container(key="prism-split-findings"):
-        left, right = st.columns([5, 8], gap="medium")
-    with left, st.container(key="prism-list-findings"):
+    turn = "a" if session.visit(selected.public_id, "prism_shown_finding") % 2 else "b"
+    # Three panes: what was reported, the code it points at, and what the rules made of it.
+    with st.container(key="prism-desk"):
+        reported, code, ruling = st.columns([3, 6, 3], gap=None)
+    with reported, st.container(key="prism-list-findings"):
+        previous = None
         for n, finding in enumerate(shown, start=1):
+            if finding.introduced != previous:
+                previous = finding.introduced
+                count = sum(f.introduced == previous for f in shown)
+                ui.list_heading(
+                    "On lines this pull request adds" if previous else "Already there before", count
+                )
             _finding_row(n, finding, selected=finding is selected)
-    with right, st.container(key="prism-panel-finding"):
-        finding_detail(selected, audit)
+    with code, st.container(key=f"prism-detail-{turn}"):
+        finding_code(selected, audit)
         _feedback(client, me, audit, selected)
+    with ruling, st.container(key="prism-ruling"):
+        finding_ruling(selected)
     with st.expander("Table view"):
         _findings_table(shown)
-    ui.verdict_legend()
+
+
+def _weight(finding: FindingOut) -> tuple[int, int]:
+    """Order for reading: confirmed before undecided before rejected, then by severity."""
+    known = finding.status in DISPLAY_ORDER
+    return (
+        DISPLAY_ORDER.index(finding.status) if known else DISPLAY_ORDER.index("UNCERTAIN"),
+        -ui.SEVERITY_LEVELS.get(finding.severity, 0),
+    )
 
 
 def _filtered(items: list[FindingOut]) -> list[FindingOut]:
     """Display filters only: every finding stays counted in the bar above."""
+    totals = Counter(present(f.status)[0].label for f in items)
+    totals["All"] = len(items)  # type: ignore[index]
+    verdict = st.segmented_control(
+        "Filter by verdict",
+        FILTERS,
+        default="All",
+        required=True,
+        format_func=lambda name: f"{name} · {totals[name]}",
+        label_visibility="collapsed",
+    )
     with st.container(key="prism-filters"):
-        c0, c1, c2, c3, c4 = st.columns([3, 3, 3, 3, 4], vertical_alignment="bottom")
+        c0, c2, c3, c4 = st.columns([3, 3, 3, 5], vertical_alignment="bottom")
     origin = c0.selectbox("Origin", ORIGIN_FILTERS)
-    verdict = c1.selectbox("Filter by verdict", FILTERS)
     severity = c2.selectbox("Severity", SEVERITY_FILTERS)
     category = c3.selectbox("Category", CATEGORY_FILTERS)
     query = c4.text_input("Search title, file or rule", icon=":material/search:")
@@ -462,7 +537,7 @@ def _filtered(items: list[FindingOut]) -> list[FindingOut]:
 
 
 def _finding_row(n: int, finding: FindingOut, *, selected: bool) -> None:
-    suffix = "-selected" if selected else ""
+    suffix = f"-{present(finding.status)[0].css}" + ("-selected" if selected else "")
     with st.container(key=f"prism-row-finding-{n}{suffix}"):
         with st.container(key=f"prism-cell-finding-{n}"):
             # Titles can fall back to scanner text, and paths come from the repository.
@@ -491,43 +566,53 @@ def _findings_table(shown: list[FindingOut]) -> None:
     )
 
 
-def finding_detail(finding: FindingOut, audit: AuditOut) -> None:
-    ui.finding_tags(finding.severity, finding.status, inline=False)
+def finding_code(finding: FindingOut, audit: AuditOut) -> None:
+    """The middle pane: the finding, the committed lines, and how to fix it."""
     with st.container(key="prism-ident-finding"):
         with st.container(key="prism-title-finding"):
             st.text(finding.title)
-        st.text(
-            f"{finding.public_id} · {finding.cwe or 'no CWE'} · "
-            f"{category_label(finding.category)} · {finding.confidence.lower()} scanner confidence"
-        )
-
-    ui.section("Why this verdict")
-    st.text(finding.status_explanation or finding.status_reason)
-
+        with st.container(horizontal=True, vertical_alignment="center"):
+            ui.severity_tag(finding.severity)
+            st.text(
+                f"{finding.public_id} · {finding.cwe or 'no CWE'} · "
+                f"{category_label(finding.category)} · "
+                f"{finding.confidence.lower()} scanner confidence"
+            )
     _evidence(finding, audit)
-    _checked(finding)
-
-    entry = GUIDANCE.get(finding.category)
-    ui.section("About this kind of finding")
-    if entry is None:
-        st.caption("PRISM has no written guidance for this category.")
-    else:
-        ui.guidance_risk(entry)
-        ui.section("How it is usually fixed")
-        ui.guidance_steps(entry)
-        st.caption(
-            "General guidance written by PRISM for this category. It was not generated for, or "
-            "tested against, this code."
-        )
-
-    with st.expander("Scanner output and rule trace", expanded=True):
-        st.caption("Scanner rules that reported it")
+    fix, output = st.tabs(("How to fix", "Scanner output"))
+    with fix:
+        entry = GUIDANCE.get(finding.category)
+        ui.section("About this kind of finding")
+        if entry is None:
+            st.caption("PRISM has no written guidance for this category.")
+        else:
+            ui.guidance_risk(entry)
+            ui.section("How it is usually fixed")
+            ui.guidance_steps(entry)
+            st.caption(
+                "General guidance written by PRISM for this category. It was not generated for, "
+                "or tested against, this code."
+            )
+    with output:
+        ui.section("What the scanners said", "A claim, not a verdict. Shown as plain text.")
+        st.caption("Rules that reported it")
         st.code("\n".join(finding.sources), language=None)
-        st.caption("Scanner messages (tool output, shown as text)")
+        st.caption("Messages")
         for message in finding.messages:
             st.text(f"• {message}")
-        st.caption("Rule trace (deterministic)")
-        st.code(" > ".join(finding.rule_trace), language=None)
+
+
+def finding_ruling(finding: FindingOut) -> None:
+    """The right pane: the verdict first, then every step that led to it."""
+    ui.verdict_plate(finding.status)
+    ui.section("Why this verdict")
+    st.text(finding.status_explanation or finding.status_reason)
+    ui.section("How it was decided")
+    tools = {source.split(":", 1)[0] for source in finding.sources}
+    ui.decision_trail(len(tools), finding.rule_trace, finding.status)
+    _checked(finding)
+    with st.expander("Rule trace, as recorded"):
+        st.code(" > ".join(finding.rule_trace), language=None, wrap_lines=True)
 
 
 RATINGS = {"Correct": "CORRECT", "Wrong": "INCORRECT", "Not sure": "UNSURE"}
@@ -683,62 +768,176 @@ def _file_facts(content: bytes) -> None:
 
 # --- Dashboard ------------------------------------------------------------------------------
 
+ACTIVITY_DAYS = 14
+AUDIT_PAGE = 50  # the API lists at most this many reviews
+QUEUE_LENGTH = 5
+ENDINGS: tuple[tuple[str, frozenset[str], ui.Tone], ...] = (
+    ("completed", frozenset({"COMPLETED"}), "ok"),
+    ("with gaps", frozenset({"PARTIAL"}), "warn"),
+    ("failed", frozenset({"FAILED"}), "danger"),
+    ("in progress", frozenset({"QUEUED", "RUNNING"}), "info"),
+    ("cancelled", frozenset({"CANCELLED"}), "neutral"),
+)
+
 
 def dashboard_view(client: PrismApi) -> None:
-    if get_ui_settings().demo_mode:
-        ui.page_header("Dashboard", "Reviews started in this browser session.")
-    else:
-        ui.page_header("Dashboard", "Reviews in the repositories you can read on GitHub.")
+    demo_mode = get_ui_settings().demo_mode
     audits = client.audits().items
-    if not audits:
-        reason = "no review has run yet"
-        ui.metrics(
-            ui.Metric("Reviews", None, unavailable_reason=reason),
-            ui.Metric("Findings", None, unavailable_reason=reason),
-            ui.Metric("Needs review", None, unavailable_reason=reason),
-        )
-        _no_review_yet()
-    else:
-        finished = [a for a in audits if a.status in ("COMPLETED", "PARTIAL")]
-        ui.metrics(
-            ui.Metric("Reviews", len(audits), hint=f"{len(finished)} finished"),
-            ui.Metric(
-                "Findings",
-                sum(sum(a.counts.values()) for a in finished),
-                hint="Across finished reviews",
-            ),
-            ui.Metric(
-                "Needs review",
-                sum(a.counts.get("NEEDS_HUMAN_REVIEW", 0) for a in finished),
-                hint="Waiting for a person to decide",
-            ),
-        )
+    finished = [a for a in audits if a.status in ("COMPLETED", "PARTIAL")]
+    with st.container(key="prism-pagehead", horizontal=True, vertical_alignment="bottom"):
+        if demo_mode:
+            ui.page_header("Security overview", "Reviews started in this browser session.")
+        else:
+            ui.page_header(
+                "Security overview", "Reviews in the repositories you can read on GitHub."
+            )
         if finished:
-            _latest_review(client, finished[0])
-        _recent_reviews(audits)
-    ui.section("Scanners", "Pinned in the prism-scanners image (TECH_STACK D-07 to D-11).")
-    st.dataframe(SCANNER_PLAN, hide_index=True, width="stretch")
+            if demo_mode:
+                if st.button("Start another review", icon=":material/add:"):
+                    _go(view="sample")
+            elif st.button("Review another pull request", icon=":material/add:"):
+                _go()
+    get_started(client, audits)
+    _board(audits, finished)
+    if not audits:
+        _no_review_yet()
+    if finished:
+        _latest_review(finished[0], client.findings(uuid.UUID(finished[0].id)).items)
+    if audits:
+        with st.container(key="prism-split-activity"):
+            left, right = st.columns([4, 8], gap="medium")
+        with left, st.container(key="prism-panel-activity"):
+            _activity(audits)
+        with right, st.container(key="prism-panel-reviews"):
+            _recent_reviews(audits)
+    if not audits:
+        with st.container(key="prism-panel-scanners"):
+            _scanners(client, None)
+        return
+    with st.container(key="prism-split-estate"):
+        left, right = st.columns([8, 4], gap="medium")
+    with left, st.container(key="prism-panel-scanners"):
+        _scanners(client, finished[0] if finished else None)
+    with right, st.container(key="prism-panel-repositories"):
+        _reviewed_repositories(audits)
 
 
-def _latest_review(client: PrismApi, audit: AuditOut) -> None:
-    findings = client.findings(uuid.UUID(audit.id)).items
+def _board(audits: list[AuditOut], finished: list[AuditOut]) -> None:
+    """Every verdict of every finished review, as one refraction. Before a review has finished
+    the board stays dark and says why, instead of showing zeros."""
+    totals = {status: sum(a.counts.get(status, 0) for a in finished) for status in DISPLAY_ORDER}
+    with st.container(key="prism-board"):
+        if finished:
+            ui.board_title(sum(totals.values()), len(finished), len(audits))
+        else:
+            ui.board_pending("no review has finished yet" if audits else "no review has run yet")
+        ui.spectrum(totals, "lit" if finished else "dark")
+
+
+def _latest_review(audit: AuditOut, findings: list[FindingOut]) -> None:
+    open_items = [f for f in findings if f.status != "REJECTED"]
     with st.container(key="prism-split-dashboard"):
-        left, right = st.columns([8, 5], gap="medium")
+        left, right = st.columns([8, 4], gap="medium")
     with left, st.container(key="prism-panel-latest"):
-        ui.section("Latest finished review")
-        _identity(audit)
-        ui.verdict_bar(audit.counts)
-        with st.container(horizontal=True):
+        with st.container(key="prism-panelhead", horizontal=True, vertical_alignment="center"):
+            with st.container(key="prism-panelhead-text"):
+                ui.section("Look at these first", "Open findings of the latest review.")
+                st.text(f"{audit.repository} #{audit.pr_number} · {audit.pr_title}")
+            if audit.source == "FIXTURE":
+                ui.badges(("Fixture", "warn"), inline=True)
             if st.button("Investigate findings", type="primary"):
                 _go(view="findings", audit=audit.id)
-            if get_ui_settings().demo_mode:
-                if st.button("Start another review"):
-                    _go(view="sample")
-            elif st.button("Review another pull request"):
-                _go()
+        if open_items:
+            _queue(audit, open_items)
+        else:
+            st.caption("No open findings. This is not a statement that the code is secure.")
     with right, st.container(key="prism-panel-severity"):
-        ui.section("Severity in this review", "Assigned by the scanners, before verdicts.")
+        ui.section("Highest open severity", "Assigned by the scanners, before verdicts.")
+        ui.exposure([f.severity for f in open_items], len(findings))
         ui.severity_bars(Counter(f.severity for f in findings))
+
+
+def _queue(audit: AuditOut, open_items: list[FindingOut]) -> None:
+    """A table to work from: confirmed first, then by severity, then the API's order."""
+    ranked = sorted(open_items, key=_weight)[:QUEUE_LENGTH]
+    with st.container(key="prism-grid-queue"):
+        ui.columns_head("Finding", "Location", "Severity", "Verdict")
+        for n, finding in enumerate(ranked, start=1):
+            with st.container(
+                key=f"prism-row-queue-{n}", horizontal=True, vertical_alignment="center"
+            ):
+                st.text(finding.title)
+                st.text(f"{finding.path}:{finding.start_line}")
+                ui.severity_tag(finding.severity)
+                ui.verdict_tag(finding.status)
+                if ui.open_row("finding", n):
+                    _go(view="findings", audit=audit.id, finding=finding.public_id)
+
+
+def _activity(audits: list[AuditOut]) -> None:
+    today = datetime.now(UTC).date()
+    window = [today - timedelta(days=n) for n in reversed(range(ACTIVITY_DAYS))]
+    ui.section(
+        "Review activity",
+        "Reviews started per day, last 14 days (UTC)."
+        + (" Counts only the latest 50 reviews." if len(audits) >= AUDIT_PAGE else ""),
+    )
+    started: dict[date, Counter[str]] = {}
+    for audit in audits:
+        started.setdefault(audit.created_at.astimezone(UTC).date(), Counter())[audit.status] += 1
+    ui.activity(
+        [
+            ui.Day(
+                moment,
+                tuple(
+                    (name, sum(started.get(moment, Counter())[s] for s in states), tone)
+                    for name, states, tone in ENDINGS
+                ),
+            )
+            for moment in window
+        ]
+    )
+
+
+def _reviewed_repositories(audits: list[AuditOut]) -> None:
+    """Repositories with a review in this list, most recent first."""
+    ui.section("Repositories reviewed", "Most recent first.")
+    groups: dict[str, list[AuditOut]] = {}
+    for audit in audits:
+        groups.setdefault(audit.repository, []).append(audit)
+    with st.container(key="prism-list-reviewed"):
+        for n, (name, items) in enumerate(list(groups.items())[:QUEUE_LENGTH], start=1):
+            with st.container(
+                key=f"prism-row-reviewed-{n}", horizontal=True, vertical_alignment="center"
+            ):
+                with st.container(key=f"prism-cell-reviewed-{n}"):
+                    st.text(name)
+                    st.text(f"Last review {_when(items[0].created_at)}")
+                ui.badges(
+                    ("1 review" if len(items) == 1 else f"{len(items)} reviews", "neutral"),
+                    inline=True,
+                )
+
+
+RUN_STATES: dict[str, tuple[str, ui.Tone]] = {
+    "SUCCEEDED": ("Ran in the latest review", "ok"),
+    "FAILED": ("Failed in the latest review", "danger"),
+    "TIMED_OUT": ("Timed out in the latest review", "danger"),
+}
+
+
+def _scanners(client: PrismApi, latest: AuditOut | None) -> None:
+    ui.section("Scanners", "Pinned versions, run in a container without network access.")
+    runs: dict[str, tuple[str, ui.Tone]] = {}
+    if latest is not None:
+        for run in client.audit(uuid.UUID(latest.id)).scanners:
+            state = RUN_STATES.get(run.status, ("Did not finish", "warn"))
+            if latest.scanner_mode == "RECORDED" and run.status == "SUCCEEDED":
+                state = ("Replayed from a recorded run", "info")
+            runs[run.tool] = state
+    ui.scanner_tiles(runs)
+    with st.expander("Versions and checks"):
+        st.dataframe(SCANNER_PLAN, hide_index=True, width="stretch")
 
 
 def _recent_reviews(audits: list[AuditOut]) -> None:

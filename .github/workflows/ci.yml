@@ -46,7 +46,7 @@ jobs:
           uv run ruff format --check .
           uv run mypy src tests migrations
       - name: Build the scanner image (the suppression tests need the real tools)
-        run: docker build -t prism-scanners:0.2.0 scanners-image
+        run: docker build -t prism-scanners:0.3.0 scanners-image
       - name: Tests
         run: uv run pytest -q -rs
       - name: Known vulnerabilities in dependencies

@@ -66,6 +66,76 @@ GUIDANCE: dict[str, Guidance] = {
             "Check the provider's logs for use since the commit.",
         ),
     ),
+    "INJECTION_CODE": Guidance(
+        "Code execution",
+        "eval and exec run whatever text they are given as Python, with the service's own "
+        "permissions.",
+        (
+            "Parse the input instead: ast.literal_eval for plain values, json for structured data.",
+            "Where behaviour must vary, look the choice up in a fixed table of functions.",
+            "Remove the call if nothing needs it.",
+        ),
+    ),
+    "INJECTION_TEMPLATE": Guidance(
+        "Template injection",
+        "Template languages can call Python. If input becomes part of the template itself, its "
+        "author can run code on the server.",
+        (
+            "Keep templates in files and pass input only as template variables.",
+            "If people must write templates, use Jinja's sandboxed environment and limit it.",
+            "Add a test that sends {{ 7 * 7 }} and expects it back unchanged.",
+        ),
+    ),
+    "PATH_TRAVERSAL": Guidance(
+        "Path traversal",
+        "A path built from input can use .. or an absolute path to reach files outside the "
+        "intended folder.",
+        (
+            "Resolve the full path, then check it is still inside the folder before using it.",
+            "Prefer an ID that the server maps to a stored path.",
+            "For archives, pass filter='data' to tarfile and check each member's path.",
+        ),
+    ),
+    "SSRF": Guidance(
+        "Server-side request forgery",
+        "When input chooses the address, the server can be made to call internal systems that "
+        "outsiders cannot reach, such as a cloud metadata service.",
+        (
+            "Choose the destination from a fixed list of hosts.",
+            "If any address must be allowed, block private ranges after DNS lookup, and redirects.",
+            "Limit outgoing traffic at the network level as well.",
+        ),
+    ),
+    "OPEN_REDIRECT": Guidance(
+        "Open redirect",
+        "A link to your site that sends people anywhere makes phishing more believable and can "
+        "leak sign-in codes.",
+        (
+            "Redirect to named routes, or accept only paths on your own site.",
+            "In Django, check with url_has_allowed_host_and_scheme.",
+            "Reject values that start with // or contain a backslash.",
+        ),
+    ),
+    "AUTHN_AUTHZ": Guidance(
+        "Authentication",
+        "A token is only proof of identity when its signature is checked. Without that check, "
+        "anyone can write one.",
+        (
+            "Pass the key and an explicit list of allowed algorithms.",
+            "Check the audience, issuer and expiry as well.",
+            "Add a test that a token with a changed payload is refused.",
+        ),
+    ),
+    "INSECURE_CONFIG": Guidance(
+        "TLS settings",
+        "Without certificate checks, anyone on the network path can read and change the traffic "
+        "while the connection still looks encrypted.",
+        (
+            "Remove the setting; verification is on by default.",
+            "For a private certificate authority, pass its certificate instead.",
+            "Keep any exception out of production settings.",
+        ),
+    ),
 }
 OTHER_LABEL = "Other"
 

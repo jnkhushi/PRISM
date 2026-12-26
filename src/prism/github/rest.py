@@ -12,7 +12,8 @@ files; rate limits are signalled by 403/429 with ``x-ratelimit-remaining: 0`` (w
 
 import hashlib
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
@@ -23,6 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, f
 REQUEST_TIMEOUT_SECONDS = 20.0
 USER_AGENT = "PRISM-GitHub-App"
 PER_PAGE = 100
+# Waits before trying a read again after a 5xx answer or a dropped connection. Not after a
+# timeout: the person has already waited long enough. Rate limits carry their own time.
+RETRY_WAITS = (0.3, 1.0)
 MAX_PR_FILES = 3000  # GitHub's own cap for the files endpoint
 
 # owner: letters, digits, hyphens (max 39). repo: letters, digits, ".", "_", "-" (max 100).
@@ -50,6 +54,7 @@ class GitHubApiError(Exception):
         self.code = code
         self.status_code = status_code
         self.retry_at = retry_at
+        self.worth_retrying = False
 
 
 class _Model(BaseModel):
@@ -70,6 +75,19 @@ class GitHubInstallation(_Model):
     account_login: str = Field(min_length=1, max_length=39)
     account_type: str
     permissions: dict[str, str] = Field(default_factory=dict)
+    suspended_at: datetime | None = None
+    repository_selection: str | None = None  # "all" or "selected"
+
+
+class GitHubAppInfo(_Model):
+    """How the App is registered at GitHub."""
+
+    slug: str | None = Field(default=None, max_length=255)
+    permissions: dict[str, str]
+    events: list[str] = Field(default_factory=list)
+
+
+class _Suspension(_Model):
     suspended_at: datetime | None = None
 
 
@@ -187,26 +205,32 @@ class GitHubRestClient:
     # --- Endpoints -----------------------------------------------------------------------------
 
     def list_installations(self) -> list[GitHubInstallation]:
+        """The installations a person can reach. Needs their token."""
         items, _ = self._paginate("/user/installations", key="installations", limit=1000)
-        result = []
-        for raw in items:
-            account = raw.get("account") if isinstance(raw, dict) else None
-            if not isinstance(account, dict):
-                raise GitHubApiError("Installation without an account", code="malformed")
-            result.append(
-                self._parse(
-                    GitHubInstallation,
-                    {
-                        "id": raw.get("id"),
-                        "account_id": account.get("id"),
-                        "account_login": account.get("login"),
-                        "account_type": account.get("type"),
-                        "permissions": raw.get("permissions") or {},
-                        "suspended_at": raw.get("suspended_at"),
-                    },
-                )
-            )
-        return result
+        return [self._installation(raw) for raw in items]
+
+    def list_app_installations(self) -> list[GitHubInstallation]:
+        """Everywhere the App is installed. Needs the App's own token (a JWT)."""
+        items, _ = self._paginate("/app/installations", key=None, limit=1000)
+        return [self._installation(raw) for raw in items]
+
+    def get_repo_installation(self, full_name: str) -> GitHubInstallation:
+        """The installation that covers a repository. Needs the App's own token (a JWT).
+
+        Raises ``not_found`` when the App cannot reach the repository.
+        """
+        return self._installation(
+            self._get_json(f"/repos/{_repo_path(full_name)}/installation"),
+        )
+
+    def get_app(self) -> GitHubAppInfo:
+        """The App's own registration. Needs the App's own token (a JWT)."""
+        return self._parse(GitHubAppInfo, self._get_json("/app"))
+
+    def list_token_repos(self) -> list[GitHubRepo]:
+        """Every repository an installation token can reach."""
+        items, _ = self._paginate("/installation/repositories", key="repositories", limit=5000)
+        return [self._parse(GitHubRepo, raw) for raw in items]
 
     def list_installation_repos(self, installation_id: int) -> list[GitHubRepo]:
         items, _ = self._paginate(
@@ -264,8 +288,21 @@ class GitHubRestClient:
         entries = [self._parse(TreeEntry, item) for item in raw["tree"]]
         return entries, raw.get("truncated") is not False
 
+    def get_app_installation(self, installation_id: int) -> datetime | None:
+        """When an installation was suspended, or None. Needs the App's own token (a JWT).
+
+        Raises ``not_found`` when the App is no longer installed there.
+        """
+        raw = self._get_json(f"/app/installations/{_positive(installation_id)}")
+        if not isinstance(raw, dict) or raw.get("id") != installation_id:
+            raise GitHubApiError("GitHub returned an unexpected installation", code="malformed")
+        return self._parse(_Suspension, raw).suspended_at
+
     def get_blob(self, full_name: str, sha: str, *, max_bytes: int) -> bytes:
         """One file's exact bytes. Stops reading at ``max_bytes``; checks the Git object ID."""
+        return _with_retries(lambda: self._get_blob_once(full_name, sha, max_bytes))
+
+    def _get_blob_once(self, full_name: str, sha: str, max_bytes: int) -> bytes:
         url = f"{self._base}/repos/{_repo_path(full_name)}/git/blobs/{_sha(sha)}"
         headers = {**self._headers, "Accept": "application/vnd.github.raw+json"}
         data = bytearray()
@@ -282,9 +319,7 @@ class GitHubRestClient:
                             "GitHub sent more data than the file's size", code="malformed"
                         )
         except httpx.HTTPError as exc:
-            raise GitHubApiError(
-                f"Could not reach GitHub ({type(exc).__name__})", code="unreachable"
-            ) from None
+            raise _unreachable(exc) from None
         content = bytes(data)
         if git_blob_id(content) != sha:
             raise GitHubApiError("File content does not match its Git ID", code="malformed")
@@ -293,14 +328,15 @@ class GitHubRestClient:
     # --- Plumbing ------------------------------------------------------------------------------
 
     def _get(self, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
+        return _with_retries(lambda: self._get_once(url, params))
+
+    def _get_once(self, url: str, params: dict[str, Any] | None) -> httpx.Response:
         try:
             response = self._http.get(
                 url, params=params, headers=self._headers, timeout=REQUEST_TIMEOUT_SECONDS
             )
         except httpx.HTTPError as exc:
-            raise GitHubApiError(
-                f"Could not reach GitHub ({type(exc).__name__})", code="unreachable"
-            ) from None
+            raise _unreachable(exc) from None
         if response.status_code != 200:
             raise _error_for(response)
         return response
@@ -350,6 +386,23 @@ class GitHubRestClient:
             raise GitHubApiError("GitHub pagination link points elsewhere", code="malformed")
         return str(next_url)
 
+    def _installation(self, raw: Any) -> GitHubInstallation:
+        account = raw.get("account") if isinstance(raw, dict) else None
+        if not isinstance(account, dict):
+            raise GitHubApiError("Installation without an account", code="malformed")
+        return self._parse(
+            GitHubInstallation,
+            {
+                "id": raw.get("id"),
+                "account_id": account.get("id"),
+                "account_login": account.get("login"),
+                "account_type": account.get("type"),
+                "permissions": raw.get("permissions") or {},
+                "suspended_at": raw.get("suspended_at"),
+                "repository_selection": raw.get("repository_selection"),
+            },
+        )
+
     @staticmethod
     def _parse[M: BaseModel](model: type[M], raw: Any) -> M:
         try:
@@ -358,6 +411,23 @@ class GitHubRestClient:
             raise GitHubApiError(
                 f"GitHub returned an unexpected {model.__name__} record", code="malformed"
             ) from None
+
+
+def _unreachable(exc: httpx.HTTPError) -> GitHubApiError:
+    error = GitHubApiError(f"Could not reach GitHub ({type(exc).__name__})", code="unreachable")
+    error.worth_retrying = not isinstance(exc, httpx.TimeoutException)
+    return error
+
+
+def _with_retries[T](read: Callable[[], T]) -> T:
+    for wait in RETRY_WAITS:
+        try:
+            return read()
+        except GitHubApiError as exc:
+            if exc.code != "server" and not exc.worth_retrying:
+                raise
+            time.sleep(wait)
+    return read()
 
 
 def _json(response: httpx.Response) -> Any:

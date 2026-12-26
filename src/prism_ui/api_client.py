@@ -7,24 +7,30 @@ Pydantic models, so the UI never handles untyped data.
 
 import re
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
 from prism.api.schemas import (
+    AboutOut,
+    ActivityResponse,
     AuditOut,
     AuditsResponse,
+    BillingOut,
     DeletedOut,
     DisconnectOut,
     FindingsResponse,
     FixtureOut,
     FixturesResponse,
     InstallationsResponse,
+    LinkOut,
+    MembersResponse,
     MeResponse,
     PullDetailOut,
     PullsResponse,
     RepositoriesResponse,
+    SessionsResponse,
     WorkspacesResponse,
 )
 
@@ -48,6 +54,14 @@ def _safe_id(value: str) -> str:
     if not re.fullmatch(r"[a-z0-9-]{1,64}", value):
         raise ApiError(404, "not-found", "Not found")
     return value
+
+
+def _workspace(workspace_id: str) -> str:
+    return f"/api/workspaces/{uuid.UUID(workspace_id)}"
+
+
+def _member(workspace_id: str, user_id: str) -> str:
+    return f"{_workspace(workspace_id)}/members/{uuid.UUID(user_id)}"
 
 
 def valid_session_cookie(value: str | None) -> str | None:
@@ -153,6 +167,64 @@ class PrismApi:
 
     def workspaces(self) -> WorkspacesResponse:
         return self._get("/api/workspaces", WorkspacesResponse)
+
+    def set_retention(self, workspace_id: str, days: int, csrf_token: str) -> None:
+        self._change("PATCH", _workspace(workspace_id), csrf_token, json={"retention_days": days})
+
+    def delete_workspace(self, workspace_id: str, name: str, csrf_token: str) -> int:
+        body = {"confirm_login": name}
+        response = self._change("DELETE", _workspace(workspace_id), csrf_token, json=body)
+        return self._parse(response, DeletedOut).deleted_reviews
+
+    def members(self, workspace_id: str) -> MembersResponse:
+        return self._get(_workspace(workspace_id) + "/members", MembersResponse)
+
+    def set_role(self, workspace_id: str, user_id: str, role: str, csrf_token: str) -> None:
+        self._change("PATCH", _member(workspace_id, user_id), csrf_token, json={"role": role})
+
+    def restore_member(self, workspace_id: str, user_id: str, csrf_token: str) -> None:
+        self._change("PATCH", _member(workspace_id, user_id), csrf_token, json={"restore": True})
+
+    def remove_member(self, workspace_id: str, user_id: str, csrf_token: str) -> None:
+        self._change("DELETE", _member(workspace_id, user_id), csrf_token)
+
+    def activity(self, workspace_id: str) -> ActivityResponse:
+        return self._get(_workspace(workspace_id) + "/activity", ActivityResponse)
+
+    def billing(self, workspace_id: str) -> BillingOut:
+        return self._get(_workspace(workspace_id) + "/billing", BillingOut)
+
+    def billing_action(
+        self,
+        workspace_id: str,
+        action: Literal["plan", "cancel", "resume"],
+        csrf_token: str,
+        *,
+        plan: str | None = None,
+    ) -> None:
+        path = f"{_workspace(workspace_id)}/billing/{action}"
+        self._change("POST", path, csrf_token, json={"plan": plan} if plan else None)
+
+    def billing_link(
+        self,
+        workspace_id: str,
+        page: Literal["checkout", "portal"],
+        csrf_token: str,
+        *,
+        plan: str | None = None,
+    ) -> str:
+        path = f"{_workspace(workspace_id)}/billing/{page}"
+        response = self._change("POST", path, csrf_token, json={"plan": plan} if plan else None)
+        return self._parse(response, LinkOut).url
+
+    def sessions(self) -> SessionsResponse:
+        return self._get("/api/me/sessions", SessionsResponse)
+
+    def end_other_sessions(self, csrf_token: str) -> None:
+        self._change("DELETE", "/api/me/sessions", csrf_token)
+
+    def about(self) -> AboutOut:
+        return self._get("/api/about", AboutOut)
 
     def export_repository(self, repo_id: str) -> bytes:
         response = self._send("GET", f"/api/repositories/{uuid.UUID(repo_id)}/export.json")

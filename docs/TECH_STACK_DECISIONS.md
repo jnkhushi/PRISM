@@ -21,7 +21,7 @@ Each decision uses the same format: **Proposal · Why · Alternatives considered
 | D-10 | Python scanner | Bandit |
 | D-11 | Secrets scanner | Gitleaks |
 | D-12 | LLM access | Anthropic SDK behind a thin `LLMClient` interface |
-| D-13 | Models | Claude Opus 5.5 default; tiering is your decision |
+| D-13 | Models | Claude Opus 5.5 default if O3 is approved; tiering only after measurement |
 | D-14 | Frontend | **Streamlit thin client** over the FastAPI API (changed 2026-12-07; was React + Vite) |
 | D-15 | Live progress | UI polls the API (`st.fragment(run_every=…)`); SSE endpoint optional (changed 2026-12-07) |
 | D-16 | Context retrieval | Deterministic (diff + Python `ast` + symbol search). No vector DB. |
@@ -83,7 +83,7 @@ Each decision uses the same format: **Proposal · Why · Alternatives considered
 ## D-06 — Postgres-backed job queue (no Redis/Celery)
 
 - **Proposal:** A `jobs` table; workers claim jobs with `SELECT … FOR UPDATE SKIP LOCKED`, hold a lease (`lease_expires_at`), heartbeat every 15 s. Expired lease ⇒ job considered dead.
-- **Why:** One less piece of infrastructure. **Celery does not officially support Windows**, which is a real problem for your dev environment. Audit volume is low (tens/hundreds per day), far below where a Postgres queue struggles.
+- **Why:** One less piece of infrastructure. **Celery does not officially support Windows**, which matters because development happens on Windows. Audit volume is low (tens/hundreds per day), far below where a Postgres queue struggles.
 - **Alternatives:** Celery + Redis (Windows unsupported); RQ (uses `fork`, not available on Windows); Dramatiq + Redis (works but adds Redis); a library such as `procrastinate` (Postgres-based queue library — reasonable alternative to hand-rolling; evaluate in Phase 0).
 - **Disadvantages:** We implement leasing/retry ourselves (~150 lines) or adopt a library.
 - **Risks:** Subtle concurrency bugs in leasing. Mitigation: integration tests with two concurrent workers.
@@ -150,7 +150,7 @@ Each decision uses the same format: **Proposal · Why · Alternatives considered
 ## D-13 — Model selection ⚠ needs approval
 
 - **Proposal:** Default every agent to **Claude Opus 5.5** (`claude-opus-5-5`; listed at $4 / $20 per million input/output tokens as of this writing), with `effort` set per agent (e.g. `medium` for investigators, `high` for the verifier). Opus 5.5 always uses adaptive thinking (it cannot be disabled; `effort` is the control, default `medium`).
-- **Cost-tiering option (your decision, not mine):** cheaper models such as Claude Sonnet 5.5 ($2 / $10) or Claude Haiku 5.5 ($0.10 / $0.50) for narrow tasks (e.g. dependency reachability summary, PR-description triage). Tiering should be justified by the evaluation (measure the quality drop), not assumed.
+- **Cost-tiering option (an open decision):** cheaper models such as Claude Sonnet 5.5 ($2 / $10) or Claude Haiku 5.5 ($0.10 / $0.50) for narrow tasks (e.g. dependency reachability summary, PR-description triage). Tiering should be justified by the evaluation (measure the quality drop), not assumed.
 - **Why one strong default:** Verification quality is the core value proposition; under-powering it would undermine the whole evaluation. Also: one model ⇒ one prompt-cache namespace.
 - **Independence note:** Using the *same* model for investigator and verifier does not give statistical independence. PRISM's independence comes from **information separation and adversarial framing** (the verifier sees fresh code evidence, not the investigator's reasoning, and is instructed to refute) plus **deterministic checks**. A cross-model verifier is an evaluation ablation (V1), not an MVP requirement.
 - **Risks:** Prices and model line-ups change; all costs in reports are computed from the ledger's recorded token counts × the price table version stored with each audit.

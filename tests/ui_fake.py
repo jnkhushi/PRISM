@@ -7,6 +7,7 @@ import httpx
 
 REPO_ID = "01a24fe6-ea84-7263-8bd2-e8598d66df12"
 INSTALL_ID = "01a24fe6-ea6e-748b-8f3b-76a1666cc0f9"
+WORKSPACE_ID = "01a24fe6-eb00-7263-8bd2-e8598d66df12"
 COOKIE = "TestSessionCookie_0123456789abcdefghijklmnop"
 CSRF = "csrf-token-for-tests"
 HOSTILE_TITLE = "<img src=x onerror=alert(1)> **bold** [click](javascript:alert(1))"
@@ -141,6 +142,35 @@ def problem(status: int, slug: str, title: str, detail: str | None = None) -> ht
     return httpx.Response(status, json=body, headers={"Content-Type": "application/problem+json"})
 
 
+def usage(**extra: Any) -> dict[str, Any]:
+    return {
+        "plan": "evaluation",
+        "plan_name": "Evaluation",
+        "limit": 10,
+        "used": 4,
+        "remaining": 6,
+        "window_start": "2026-12-01T00:00:00Z",
+        "window_end": "2027-01-01T00:00:00Z",
+        "payment_overdue": False,
+        **extra,
+    }
+
+
+def workspace(**extra: Any) -> dict[str, Any]:
+    return {
+        "id": WORKSPACE_ID,
+        "login": "acme",
+        "status": "PENDING",
+        "my_role": "MEMBER",
+        "connected": True,
+        "daily_review_limit": 50,
+        "reviews_used_today": 3,
+        "retention_days": 90,
+        "usage": usage(),
+        **extra,
+    }
+
+
 class FakePrismApi:
     """Routes ``METHOD /path`` to a JSON body or a ready ``httpx.Response``."""
 
@@ -153,16 +183,15 @@ class FakePrismApi:
             f"GET /api/repositories/{REPO_ID}/pulls/42": pull_detail(),
             "GET /api/audits": {"items": []},
             "GET /api/workspaces": {
-                "items": [
-                    {
-                        "id": "w1",
-                        "login": "acme",
-                        "status": "PENDING",
-                        "daily_review_limit": 50,
-                        "reviews_used_today": 3,
-                        "retention_days": 90,
-                    }
-                ]
+                "items": [workspace()],
+            },
+            "GET /api/me/sessions": {
+                "items": [{"current": True, "created_at": _iso(), "last_seen_at": _iso()}]
+            },
+            "GET /api/about": {
+                "version": "0.0-test",
+                "support_email": None,
+                "reviews_possible": True,
             },
             "POST /api/auth/logout": httpx.Response(204),
         }

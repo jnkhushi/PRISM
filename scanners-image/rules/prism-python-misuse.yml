@@ -1,0 +1,44 @@
+# PRISM-owned Opengrep rules for Python: calls that are unsafe however they are reached.
+# Written for PRISM; licensed under the repository's MIT licence. No rule here is copied from
+# the Semgrep registry or any other rule source.
+rules:
+  - id: prism.python.jwt.signature-not-verified
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A token is read without checking its signature, so anyone can write their own. Pass the
+      key and the allowed algorithms, and keep verification on.
+    metadata: {cwe: "CWE-347", category: AUTHN_AUTHZ, origin: PRISM, licence: MIT}
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: jwt.decode(..., algorithms=[..., "none", ...], ...)
+      - patterns:
+          - pattern-inside: |
+              $OPTIONS = {..., "verify_signature": False, ...}
+              ...
+          - pattern: jwt.decode(..., options=$OPTIONS, ...)
+
+  - id: prism.python.command-injection.async-shell-dynamic
+    languages: [python]
+    severity: ERROR
+    message: >-
+      asyncio starts a shell with a command built at runtime. If any part of the command comes
+      from input, an attacker can run arbitrary commands. Use create_subprocess_exec.
+    metadata: {cwe: "CWE-78", category: INJECTION_COMMAND, origin: PRISM, licence: MIT}
+    patterns:
+      - pattern: asyncio.create_subprocess_shell($CMD, ...)
+      - pattern-not: asyncio.create_subprocess_shell("...", ...)
+
+  - id: prism.python.deserialization.yaml-unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This YAML loader can create arbitrary Python objects, which can run code. Use
+      yaml.safe_load.
+    metadata: {cwe: "CWE-502", category: UNSAFE_DESERIALIZATION, origin: PRISM, licence: MIT}
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.unsafe_load_all(...)
+      - pattern: yaml.load(..., Loader=yaml.UnsafeLoader, ...)
+      - pattern: yaml.load(..., Loader=yaml.Loader, ...)

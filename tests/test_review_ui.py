@@ -156,13 +156,14 @@ def test_demo_findings_show_evidence_and_reasons(demo_mode: None) -> None:
         "INCONCLUSIVE",
         "REJECTED",
     }
+    _click(at, "Open finding 2")  # the SQL query, after the confirmed secret
     text = _visible_text(at)
-    assert "Rule trace (deterministic)" in [c.value for c in at.caption]
+    assert "Rule trace, as recorded" in [e.label for e in at.expander]
     assert "evidence_gate:pass" in text
     assert ">   12" in text  # the flagged line, numbered, from the audited head
     assert SECRET not in text
 
-    at.selectbox[1].select("CONFIRMED").run()
+    at.segmented_control[0].set_value("CONFIRMED").run()
     assert list(at.dataframe[0].value["Verdict"]) == ["CONFIRMED"]
     assert "refunds/settings.py" in "".join(at.dataframe[0].value["Location"])
     assert "«redacted»" in _visible_text(at)
@@ -191,7 +192,7 @@ def test_stored_findings_survive_a_module_reload() -> None:
 
 def test_demo_finding_can_be_opened_from_its_row(demo_mode: None) -> None:
     at = _click(_demo_review(), "View findings")
-    _click(at, "Open finding 5")
+    _click(at, "Open finding 1")  # the confirmed one is listed first
     assert at.query_params["finding"].endswith("-005")
     text = _visible_text(at)
     assert "Possible hard-coded secret" in text and "«redacted»" in text
@@ -206,10 +207,11 @@ def test_remediation_is_labelled_as_general_guidance(demo_mode: None) -> None:
 
 def test_filters_hide_rows_but_never_change_the_counts(demo_mode: None) -> None:
     at = _click(_demo_review(), "View findings")
-    before = next(line for line in _html(at).splitlines() if "CONFIRMED <b>" in line)
-    at.selectbox[1].select("REJECTED").run()
+    before = list(at.segmented_control[0].options)
+    assert before[:3] == ["All · 8", "CONFIRMED · 1", "NEEDS_REVIEW · 4"]
+    at.segmented_control[0].set_value("REJECTED").run()
     assert "Nothing matches these filters" in _html(at)
-    assert before in _html(at)
+    assert list(at.segmented_control[0].options) == before
 
 
 def test_demo_dashboard_lists_this_sessions_reviews(demo_mode: None) -> None:
@@ -496,3 +498,52 @@ def test_settings_in_the_demo_offer_nothing_to_delete(demo_mode: None) -> None:
     at = _click(at, "Settings")
     assert "Nothing to set in the demo" in _html(at)
     assert len(at.checkbox) == 0
+
+
+# --- What moves, and why ---------------------------------------------------------------------
+
+
+def _finished(**extra: Any) -> dict[str, Any]:
+    stages = ("INTAKE", "MANIFEST", "SCANNING", "EVIDENCE", "DEDUPLICATION", "VERDICTS")
+    events = [_event(n, stage, "DONE") for n, stage in enumerate((*stages, "REPORTING"), 1)]
+    counts = {"VERIFIED": 1, "NEEDS_HUMAN_REVIEW": 0, "UNCERTAIN": 0, "REJECTED": 0}
+    return _audit("COMPLETED", events=events, counts=counts, **extra)
+
+
+def test_opening_an_old_review_plays_no_progress(api: FakePrismApi) -> None:
+    """Movement stands for news. A review that ended earlier must not look like it just ran."""
+    html = _html(_review_page(api, _finished()))
+    assert html.count("Done</span>") == 7
+    assert " is-new" not in html
+    assert "prism-spec is-lit" in html and "is-fresh" not in html
+
+
+def test_only_the_stages_that_changed_move(api: FakePrismApi) -> None:
+    running = _audit("RUNNING", events=[_event(1, "INTAKE", "STARTED")])
+    at = _review_page(api, running)
+    assert "prism-spec is-working" in _html(at)  # and no verdict is lit or counted
+    assert "is-lit" not in _html(at) and " is-new" not in _html(at)
+
+    more = [*running["events"], _event(2, "INTAKE", "DONE"), _event(3, "MANIFEST", "STARTED")]
+    api.routes[f"GET /api/audits/{AUDIT_ID}"] = {**running, "events": more}
+    assert _html(at.run()).count(" is-new") == 2  # Intake finished, Manifest started
+
+    api.routes[f"GET /api/audits/{AUDIT_ID}"] = _finished()
+    html = _html(at.run())
+    assert "prism-spec is-fresh" in html
+    assert _html(at.run()) == html  # a rerun without news replays nothing
+
+
+def test_failed_review_lights_no_verdict_and_claims_no_scan(api: FakePrismApi) -> None:
+    events = [_event(1, "INTAKE", "FAILED")]
+    html = _html(_review_page(api, _audit("FAILED", events=events, failure_reason="gone")))
+    assert "Review failed" in html
+    assert "prism-spec " not in html
+    assert "Scanners ran in Docker" not in html  # it stopped before any scanner started
+
+
+def test_confirmed_findings_are_read_first(demo_mode: None) -> None:
+    at = _click(_demo_review(), "View findings")
+    assert at.dataframe[0].value["Verdict"].iloc[0] == "CONFIRMED"
+    assert "Decided by<br>fixed rules" in _html(at)
+    assert "Not run: no AI model is connected" in _html(at)

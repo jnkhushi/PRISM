@@ -10,6 +10,12 @@ if [ "$target" = "prism" ]; then
   echo "refusing to restore over the live database; choose another name" >&2
   exit 1
 fi
+# Access rules in the backup name these roles; a brand-new server does not have them yet.
+for role in prism_api prism_worker; do
+  psql --dbname=postgres --quiet --command="DO \$\$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$role') THEN CREATE ROLE $role NOLOGIN; END IF;
+    END \$\$"
+done
 createdb "$target" # fails if it already exists
 pg_restore --exit-on-error --no-owner --dbname="$target" "$file"
 psql --dbname="$target" --tuples-only --command="

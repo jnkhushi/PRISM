@@ -1,4 +1,4 @@
-"""Reusable Obsidian Signal components.
+"""Reusable components of PRISM's design system (see docs/UI_NOTES.md).
 
 Every component builds HTML from PRISM-controlled values only (fixed labels, numbers, enum
 states). Each value is still passed through ``html.escape`` as defence in depth. Text that came
@@ -7,9 +7,14 @@ with ``st.text``, ``st.code`` or ``st.dataframe`` instead (NFR-SEC-9).
 
 ``open_row`` is the one widget: an invisible button stretched over a list row, so the row's text
 can stay in plain-text elements while the whole row is clickable and keyboard-focusable.
+
+Motion is CSS only (static/styles.css): ``st.html`` runs no scripts. A component never animates
+towards a value the page does not also state in text.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
+from datetime import date
 from html import escape
 from typing import Literal
 
@@ -30,6 +35,7 @@ TONE_ICONS: dict[Tone, str] = {
 }
 # The empty part of a coverage bar: its own icon, never shared with a covered segment.
 NOT_COVERED_ICON = "◌"
+REVIEW = "NEEDS_HUMAN_REVIEW"
 
 
 def _e(value: object) -> str:
@@ -62,14 +68,24 @@ class Metric:
     unavailable_reason: str | None = None
 
 
+COUNT_UP_LIMIT = 1000  # CSS counters have no thousands separator
+
+
+def _count_html(value: int) -> str:
+    """A number that counts up once. The real value is the text; CSS draws the rest over it."""
+    if not 0 < value < COUNT_UP_LIMIT:
+        return _e(f"{value:,}")
+    return f'<span class="prism-count" style="--to:{_e(value)}">{_e(value)}</span>'
+
+
 def _metric_html(metric: Metric) -> str:
     hint = metric.hint
     if metric.value is None:
         shown = '<div class="prism-stat-value is-unavailable">—</div>'
         hint = f"Unavailable: {metric.unavailable_reason or 'no data'}"
     else:
-        value = f"{metric.value:,}" if isinstance(metric.value, int) else metric.value
-        shown = f'<div class="prism-stat-value">{_e(value)}</div>'
+        items = _count_html(metric.value) if isinstance(metric.value, int) else _e(metric.value)
+        shown = f'<div class="prism-stat-value">{items}</div>'
     hint_html = f'<div class="prism-stat-hint">{_e(hint)}</div>' if hint else ""
     return (
         f'<div class="prism-metric"><div class="prism-stat-label">{_e(metric.label)}</div>'
@@ -118,6 +134,21 @@ def coverage_bar(segments: list[Segment], *, total: int, caption: str | None = N
     )
 
 
+def meter(used: int, limit: int, what: str) -> None:
+    """How much of an allowance is gone. It turns amber, then red, as it runs out."""
+    share = min(used / limit, 1) if limit > 0 else 1
+    tone: Tone = "danger" if share >= 1 else "warn" if share >= 0.8 else "info"
+    width = 100 * share
+    text = f"{used} of {limit} {what}"
+    st.html(
+        f'<div class="prism-coverage" role="img" aria-label="{_e(text)}">'
+        '<div class="prism-coverage-track">'
+        f'<div class="prism-coverage-seg prism-tone-{tone}" style="width:{width:.0f}%">'
+        f'</div></div><div class="prism-coverage-legend"><span><i>{TONE_ICONS[tone]}</i>'
+        f"{_e(text)}</span></div></div>"
+    )
+
+
 def _aria(segments: list[Segment], total: int, gap: int) -> str:
     described = ", ".join(f"{s.label}: {s.count}" for s in segments if s.count > 0)
     if gap > 0:
@@ -125,7 +156,7 @@ def _aria(segments: list[Segment], total: int, gap: int) -> str:
     return f"{described}; total {total}"
 
 
-def verdict_bar(counts: dict[str, int]) -> None:
+def verdict_bar(counts: dict[str, int], caption: str | None = None) -> None:
     """Findings by verdict: proportional segments, every count also written out."""
     total = sum(max(counts.get(status, 0), 0) for status in DISPLAY_ORDER)
     parts = []
@@ -145,11 +176,66 @@ def verdict_bar(counts: dict[str, int]) -> None:
             f"{_e(style.label)} <b>{_e(count)}</b></span>"
         )
         described.append(f"{style.label}: {count}")
+    cap = f'<div class="prism-stat-hint">{_e(caption)}</div>' if caption else ""
     st.html(
         f'<div class="prism-coverage" role="img" aria-label="{_e(", ".join(described))}">'
         f'<div class="prism-coverage-track">{"".join(parts)}</div>'
-        f'<div class="prism-coverage-legend">{"".join(legend)}</div></div>'
+        f'<div class="prism-coverage-legend">{"".join(legend)}</div>{cap}</div>'
     )
+
+
+SpectrumState = Literal["lit", "fresh", "working", "dark"]
+VERDICT_HINTS = {
+    "VERIFIED": "The evidence holds",
+    "NEEDS_HUMAN_REVIEW": "A person decides",
+    "UNCERTAIN": "No proof either way",
+    "REJECTED": "Evidence did not hold",
+}
+
+
+def _refraction_html(counts: dict[str, int], decided: bool) -> tuple[str, str]:
+    """The drawing and the four columns under it. Each ray lands on its own column."""
+    values = [max(counts.get(status, 0), 0) if decided else 0 for status in DISPLAY_ORDER]
+    total = sum(values)
+    rays, rows, start = [], [], -27.0
+    for n, (status, count) in enumerate(zip(DISPLAY_ORDER, values, strict=True)):
+        style = VERDICTS[status]
+        share = count / total if total else 0
+        # At the prism: 54 px split by share. At the bottom: centred on the column, as wide as
+        # the share of findings that got this verdict.
+        entry = 54 * share if total else 13.5
+        middle, half = 12.5 + 25 * n, max(11.5 * share, 0.12)
+        shape = (
+            f"calc(50% + {start:.1f}px) 58%, calc(50% + {start + max(entry, 1):.1f}px) 58%, "
+            f"{middle + half:.2f}% 100.0%, {middle - half:.2f}% 100.0%"
+        )
+        start += entry
+        css = f"prism-verdict-{style.css}" + ("" if count else " is-empty")
+        rays.append(
+            f'<div class="prism-spec-ray {_e(css)}" '
+            f'style="--i:{_e(n)};clip-path:polygon({_e(shape)})"></div>'
+        )
+        number = _count_html(count) if decided else "—"
+        rows.append(
+            f'<li class="{_e(css)}"><span>{_e(style.icon)} {_e(style.label)}</span>'
+            f"<b>{''.join(number)}</b><small>{_e(VERDICT_HINTS[status])}</small></li>"
+        )
+    stage = (
+        '<div class="prism-spec-stage" aria-hidden="true"><div class="prism-spec-beam"></div>'
+        f'{"".join(rays)}<div class="prism-spec-glass"></div></div>'
+    )
+    columns = f'<ul class="prism-spec-out" aria-label="Findings by verdict">{"".join(rows)}</ul>'
+    return stage, columns
+
+
+def spectrum(counts: dict[str, int], state: SpectrumState = "lit") -> None:
+    """PRISM's signature: one beam enters, and falls as four rays as wide as their counts.
+
+    ``fresh`` plays the finishing light once, for a review that ended while the person watched.
+    ``working`` is for a review that is running now. ``dark`` means nothing has been decided.
+    """
+    parts = _refraction_html(counts, state in ("lit", "fresh"))
+    st.html(f'<div class="prism-spec is-{state}">{"".join(parts)}</div>')
 
 
 SEVERITIES: tuple[str, ...] = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
@@ -183,6 +269,73 @@ def severity_bars(counts: dict[str, int]) -> None:
     st.html(f'<div class="prism-bars">{rows}</div>')
 
 
+def exposure(severities: Collection[str], total: int) -> None:
+    """The highest severity among findings that were not rejected: a level, not a score.
+
+    ``severities`` holds one entry per open finding. No number is made up to fill a dial: the
+    needle has four places to point at, and rests on the left when nothing is open.
+    """
+    level = max((SEVERITY_LEVELS.get(s, 0) for s in severities), default=0)
+    known = {value: name.capitalize() for name, value in SEVERITY_LEVELS.items()}
+    title = known.get(level, "Unrated" if severities else "None open")
+    turn = 45 * level - 112.5 if level else -90
+    st.html(
+        f'<div class="prism-gauge is-{_e(level)}" style="--turn:{_e(turn)}deg">'
+        '<div class="prism-gauge-dial" aria-hidden="true"><div class="prism-gauge-arc"></div>'
+        f'<div class="prism-gauge-needle"></div></div><strong>{_e(title)}</strong>'
+        f"<span>Highest severity still open<br>{_e(len(severities))} of {_e(total)} findings open"
+        "</span></div>"
+    )
+
+
+@dataclass(frozen=True)
+class Day:
+    """Reviews started on one day, by how they ended."""
+
+    day: date
+    parts: tuple[tuple[str, int, Tone], ...]
+
+
+def activity(days: list[Day]) -> None:
+    """One column per day, oldest first. Every column names its numbers on hover and focus."""
+    top = max((sum(n for _, n, _ in d.parts) for d in days), default=0)
+    columns = []
+    for i, entry in enumerate(days):
+        total = sum(n for _, n, _ in entry.parts)
+        described = ", ".join(f"{n} {name}" for name, n, _ in entry.parts if n) or "no reviews"
+        blocks = "".join(
+            f'<div class="prism-tone-{tone}" style="height:{_e(round(92 * n / top))}px"></div>'
+            for _, n, tone in entry.parts
+            if n
+        )
+        items = (
+            f'<div class="prism-day-stack">{"".join(blocks)}</div>'
+            if total
+            else '<div class="prism-day-none"></div>'
+        )
+        text = f"{entry.day.day} {entry.day:%b}: {described}"
+        columns.append(
+            f'<div class="prism-day" style="--i:{_e(i)}" tabindex="0" role="img" '
+            f'aria-label="{_e(text)}">{items}<div class="prism-tip">{_e(text)}</div></div>'
+        )
+    sums: dict[tuple[str, Tone], int] = {}
+    for entry in days:
+        for name, n, tone in entry.parts:
+            sums[(name, tone)] = sums.get((name, tone), 0) + n
+    rows = "".join(
+        f'<span><i class="prism-tone-{tone}">{TONE_ICONS[tone]}</i>{_e(name)} <b>{_e(n)}</b></span>'
+        for (name, tone), n in sums.items()
+        if n
+    )
+    first, last = days[0].day, days[-1].day
+    st.html(
+        f'<div class="prism-days">{"".join(columns)}</div><div class="prism-days-axis">'
+        f"<span>{_e(first.day)} {_e(f'{first:%b}')}</span>"
+        f"<span>{_e(last.day)} {_e(f'{last:%b}')}</span></div>"
+        f'<div class="prism-coverage-legend">{rows}</div>'
+    )
+
+
 def finding_tags(severity: str, status: str, *, inline: bool = True) -> None:
     st.html(
         '<div class="prism-badges">'
@@ -213,8 +366,34 @@ def notice(title: str, body: str, tone: Tone = "info") -> None:
 
 def empty_state(title: str, body: str) -> None:
     st.html(
-        '<div class="prism-empty" role="note"><div class="prism-mark" aria-hidden="true"></div>'
+        '<div class="prism-empty" role="note"><div class="prism-empty-art" aria-hidden="true">'
+        "</div>"
         f"<strong>{_e(title)}</strong><span>{_e(body)}</span></div>"
+    )
+
+
+def list_heading(label: str, count: int) -> None:
+    st.html(f'<div class="prism-listhead"><b>{_e(label)}</b><span>{_e(count)}</span></div>')
+
+
+def columns_head(*names: str) -> None:
+    items = "".join(f"<span>{_e(name)}</span>" for name in names)
+    st.html(f'<div class="prism-cols" aria-hidden="true">{items}</div>')
+
+
+def board_title(findings: int, finished: int, reviews: int) -> None:
+    """The size of the evidence behind the board, in one line."""
+    st.html(
+        f'<div class="prism-boardhead"><strong>{"".join(_count_html(findings))}</strong>'
+        f"<span>{_e('finding' if findings == 1 else 'findings')} decided<br>"
+        f"{_e(finished)} finished of {_e(reviews)} started</span></div>"
+    )
+
+
+def board_pending(reason: str) -> None:
+    st.html(
+        '<div class="prism-boardhead is-dark"><strong>—</strong>'
+        f"<span>Unavailable:<br>{_e(reason)}</span></div>"
     )
 
 
@@ -236,6 +415,14 @@ def table(headers: tuple[str, ...], body: tuple[tuple[str, ...], ...]) -> None:
     )
 
 
+def verdict_tag(status: str) -> None:
+    st.html(verdict_badge_html(status), width="content")
+
+
+def severity_tag(severity: str) -> None:
+    st.html(severity_html(severity), width="content")
+
+
 def open_row(kind: Literal["repository", "pull request", "review", "finding"], n: int) -> bool:
     """The invisible button covering row ``n``. Its name is what a screen reader announces."""
     return st.button(f"Open {kind} {n}", key=f"prism-open-{kind.replace(' ', '-')}-{n}")
@@ -255,63 +442,114 @@ def nav_group(label: str) -> None:
     st.html(f'<div class="prism-nav-group">{_e(label)}</div>')
 
 
-def topbar() -> None:
-    st.html('<div class="prism-topbar">' + BRAND + "</div>")
+def tagline() -> None:
+    st.html('<div class="prism-tagline">Pull request security for Python</div>', width="content")
 
 
 def hero() -> None:
     st.html(
         """
 <div class="prism-hero">
-  <h1><span>Models propose.</span><em>Code verifies.</em></h1>
-  <p>PRISM reviews pull requests for security problems. Scanners report what looks wrong. Then
-  fixed rules check each report against the exact lines of the commit and decide what it is
-  worth. Nothing is confirmed without evidence.</p>
+  <h1>Security review that <em>shows its evidence</em></h1>
+  <p>Scanners report what looks wrong in a pull request. PRISM checks every report against the
+  exact lines of the commit, and fixed rules decide what it is worth.</p>
 </div>
 """
     )
 
 
-def prism_art() -> None:
-    """The product in one picture: claims go in, four deterministic verdicts come out."""
+# The labelled sample pull request, as the engine reports it. tests/test_ui_showcase.py runs the
+# engine and fails when anything here differs from its answer.
+SHOWCASE: tuple[tuple[str, str, str, str], ...] = (
+    ("Possible hard-coded secret", "refunds/settings.py:4", "HIGH", "VERIFIED"),
+    ("SQL query built with string formatting", "refunds/service.py:12", "HIGH", REVIEW),
+    ("Shell command built from runtime input", "refunds/service.py:18", "HIGH", REVIEW),
+    ("Shell command built from runtime input", "refunds/service.py:23", "HIGH", REVIEW),
+    ("Weak cryptographic hash", "refunds/service.py:27", "HIGH", REVIEW),
+    ("Unsafe deserialisation", "refunds/db.py:8", "MEDIUM", "UNCERTAIN"),
+    ("Import of the subprocess module", "refunds/service.py:4", "LOW", "UNCERTAIN"),
+    ("Import of the pickle module", "refunds/db.py:3", "LOW", "UNCERTAIN"),
+)
+SHOWCASE_OPEN = 1  # the row whose evidence is shown
+SHOWCASE_CODE: tuple[tuple[int, str, bool], ...] = (
+    (11, "def export_refunds(cursor, customer: str) -> list:", False),
+    (12, "    query = \"SELECT id, amount FROM refunds WHERE customer = '%s'\" % customer", True),
+    (13, "    cursor.execute(query)", True),
+    (14, "    return cursor.fetchall()", False),
+)
+
+
+def showcase() -> None:
+    """A real result under the headline: light falls through the prism onto its four verdicts."""
+    counts: dict[str, int] = {}
+    for *_, status in SHOWCASE:
+        counts[status] = counts.get(status, 0) + 1
+    rows = "".join(
+        f'<li class="{_e("is-open" if n == SHOWCASE_OPEN else "")}"><b>{_e(name)}</b>'
+        f"<code>{_e(place)}</code>" + severity_html(severity) + verdict_badge_html(status) + "</li>"
+        for n, (name, place, severity, status) in enumerate(SHOWCASE)
+    )
+    items = "".join(
+        f'<div class="{_e("is-hit" if hit else "")}"><i>{_e(number)}</i>{_e(text)}</div>'
+        for number, text, hit in SHOWCASE_CODE
+    )
+    name, place, _, status = SHOWCASE[SHOWCASE_OPEN]
+    parts = _refraction_html(counts, True)
     st.html(
-        """
-<div class="prism-art" role="img" aria-label="Claims from Bandit, Opengrep and Gitleaks, and
-later from planned agents, enter PRISM. Evidence checks and fixed rules turn them into four
-verdicts: confirmed, needs review, inconclusive, rejected.">
-  <span class="is-in is-1">Bandit<small>Python</small></span>
-  <span class="is-in is-2">Opengrep<small>PRISM rules</small></span>
-  <span class="is-in is-3">Gitleaks<small>secrets</small></span>
-  <span class="is-in is-4">Agents<small>planned</small></span>
-  <span class="is-core">Evidence check + fixed rules</span>
-  <span class="is-out is-1">CONFIRMED</span>
-  <span class="is-out is-2">NEEDS_REVIEW</span>
-  <span class="is-out is-3">INCONCLUSIVE</span>
-  <span class="is-out is-4">REJECTED</span>
-</div>
-"""
+        f'<div class="prism-spec prism-show is-lit">{"".join(parts)}'
+        '<div class="prism-show-bar"><b>Add refund export, archiving and API settings</b>'
+        "<span>PRISM's own sample pull request, reviewed by the real engine</span></div>"
+        f'<div class="prism-show-body"><ul>{rows}</ul><div class="prism-show-detail">'
+        f"<h3>{_e(name)}</h3>" + _plate_html(status) + f"<code>{_e(place)}</code>"
+        f'<pre aria-label="The reported lines">{items}</pre>'
+        "<p>The lines exist in the commit and this change added them. No independent verifier "
+        "ran, so a person decides.</p></div></div></div>"
     )
 
 
 # The whole product flow. "Planned" steps are not built and say so.
-FLOW: tuple[tuple[str, str, str], ...] = (
-    ("Pull Request", "Pinned to one head commit, base and head trees compared.", "Working"),
-    ("Security Scanners", "Three pinned tools in a container with no network.", "Working"),
-    ("Investigation", "Agents look for what pattern rules miss.", "Planned"),
-    ("Evidence Validation", "Every location checked against the audited lines.", "Working"),
-    ("Deterministic Verdict", "Fixed rules set the status. No model votes.", "Working"),
-    ("Review Report", "JSON and Markdown, with what was not checked.", "Working"),
+FLOW: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "Pull Request",
+        "commit",
+        "Pinned to one head commit, base and head trees compared.",
+        "Working",
+    ),
+    ("Security Scanners", "radar", "Three pinned tools in a container with no network.", "Working"),
+    ("Investigation", "travel_explore", "Agents look for what pattern rules miss.", "Planned"),
+    (
+        "Evidence Validation",
+        "fact_check",
+        "Every reported location is checked against the audited lines. A report that points at "
+        "nothing real is rejected, and counted.",
+        "Working",
+    ),
+    (
+        "Deterministic Verdict",
+        "gavel",
+        "Fixed rules set the status. No model votes, and the same input gives the same verdict.",
+        "Working",
+    ),
+    ("Review Report", "description", "JSON and Markdown, with what was not checked.", "Working"),
 )
 FLOW_TONES: dict[str, Tone] = {"Working": "ok", "Planned": "neutral"}
 
 
 def product_flow() -> None:
     steps = "".join(
-        f'<li class="{_e("is-planned" if state == "Planned" else "is-live")}"><b>{_e(name)}</b>'
+        f'<li class="{_e("is-planned" if state == "Planned" else "is-live")}">'
+        f'<span class="prism-mi" aria-hidden="true">{_e(icon)}</span><b>{_e(name)}</b>'
         f"<p>{_e(text)}</p>" + badge_html(state, FLOW_TONES[state]) + "</li>"
-        for name, text, state in FLOW
+        for name, icon, text, state in FLOW
     )
-    st.html(f'<ol class="prism-flow" aria-label="From pull request to report">{steps}</ol>')
+    st.html(
+        '<div class="prism-band"><h2>From pull request to report</h2></div>'
+        f'<ol class="prism-flow" aria-label="From pull request to report">{steps}</ol>'
+    )
+
+
+def closing() -> None:
+    st.html('<div class="prism-closing"><span>Models propose.</span> <em>Code verifies.</em></div>')
 
 
 # What each part of a review guarantees, in the order the engine runs it (SYSTEM_ARCHITECTURE).
@@ -384,7 +622,7 @@ def verdict_badge_html(engine_status: str) -> str:
     style, note = present(engine_status)
     title = f' title="{_e(note)}"' if note else ""
     return (
-        f'<span class="prism-badge prism-verdict-{style.css}" role="status"{title}>'
+        f'<span class="prism-badge is-verdict prism-verdict-{style.css}" role="status"{title}>'
         f'<span class="prism-icon" aria-hidden="true">{_e(style.icon)}</span>'
         f"{_e(style.label)}</span>"
     )
@@ -401,7 +639,8 @@ def verdict_legend() -> None:
         for status in DISPLAY_ORDER
     )
     st.html(
-        f'<div class="prism-section"><h2>Verdicts</h2></div><div class="prism-legend">{rows}</div>'
+        '<div class="prism-section"><h2>Four verdicts, nothing in between</h2></div>'
+        f'<div class="prism-legend">{rows}</div>'
     )
 
 
@@ -453,11 +692,14 @@ FINISHED_STATES = frozenset({"done", "partial"})
 
 
 def pipeline_stepper(
-    states: list[tuple[str, StageState]], timings: dict[str, str] | None = None
+    states: list[tuple[str, StageState]],
+    timings: dict[str, str] | None = None,
+    changed: Collection[str] = (),
 ) -> None:
     """Review stages with a text state each; colour is never the only signal.
 
     ``timings`` holds durations measured from the review's own events, keyed by stage name.
+    ``changed`` names the stages whose state is new since the last refresh: only those move.
     """
     timings = timings or {}
     finished = sum(1 for _, state in states if state in FINISHED_STATES)
@@ -466,8 +708,11 @@ def pipeline_stepper(
         f'<div class="prism-progress"><span>{_e(finished)} of {_e(len(states))} stages finished'
         f'</span><div><div style="width:{width:.0f}%"></div></div></div>'
     )
+    moving = [name for name, _ in states if name in changed]
     items = "".join(
-        f'<li class="prism-stage is-{state}"><span class="prism-icon" aria-hidden="true">'
+        f'<li class="prism-stage is-{state}{_e(" is-new" if name in changed else "")}" '
+        f'style="--i:{_e(moving.index(name) if name in changed else 0)}">'
+        '<span class="prism-icon" aria-hidden="true">'
         f"{STAGE_ICONS[state]}</span><strong>{_e(name)}</strong>"
         f"<span>{STAGE_LABELS[state]}</span>"
         f"<small>{_e(STAGE_NOTES.get(name, ''))}"
@@ -475,6 +720,88 @@ def pipeline_stepper(
         for name, state in states
     )
     st.html(f'<ol class="prism-pipeline" aria-label="Review progress">{items}</ol>')
+
+
+# What scans, in fixed words. The API's tool names are only used to look an entry up.
+TOOLS: tuple[tuple[str, str, str, str], ...] = (
+    ("bandit", "Bandit", "code", "Known unsafe patterns in Python code"),
+    ("opengrep", "Opengrep", "rule", "PRISM's own rules for request data and misuse"),
+    ("gitleaks", "Gitleaks", "key", "Credentials in changed text files"),
+    ("osv-scanner", "OSV-Scanner", "deployed_code", "Known problems in dependencies"),
+)
+
+
+def scanner_tiles(runs: dict[str, tuple[str, Tone]]) -> None:
+    """The scanners. ``runs`` holds what the latest review recorded for each tool."""
+    tiles = []
+    for key, name, icon, text in TOOLS:
+        planned = key == "osv-scanner"
+        fallback: tuple[str, Tone] = (
+            ("Planned, not built", "neutral") if planned else ("Not run yet", "neutral")
+        )
+        label, tone = runs.get(key, fallback)
+        tiles.append(
+            f'<div class="prism-tool{_e(" is-planned" if planned else "")}"><header>'
+            f'<span class="prism-mi" aria-hidden="true">{_e(icon)}</span><b>{_e(name)}</b>'
+            f"</header><p>{_e(text)}</p>" + badge_html(label, tone) + "</div>"
+        )
+    st.html(f'<div class="prism-tools">{"".join(tiles)}</div>')
+
+
+def diffstat(additions: int, deletions: int, label: str | None = None) -> None:
+    items = f"<span>{_e(label)}</span>" if label else ""
+    st.html(
+        f'<div class="prism-diffstat">{items}<b>+{_e(additions)}</b><b>−{_e(deletions)}</b></div>',
+        width="content",
+    )
+
+
+def _plate_html(engine_status: str) -> str:
+    style, note = present(engine_status)
+    return (
+        f'<div class="prism-plate prism-verdict-{style.css}" role="status">'
+        f'<i aria-hidden="true"><span>{_e(style.icon)}</span></i>'
+        f"<div><b>{_e(style.label)}</b><p>{_e(note or style.meaning)}</p></div>"
+        "<small>Decided by<br>fixed rules</small></div>"
+    )
+
+
+def verdict_plate(engine_status: str) -> None:
+    """The decision, louder than anything that explains it."""
+    st.html(_plate_html(engine_status))
+
+
+# The engine's rule trace, in words. Checked in order; a step without an entry is only shown
+# raw, under "Scanner output", so nothing is guessed.
+TRACE_STEPS: tuple[tuple[str, str, str, Tone], ...] = (
+    ("evidence_gate:pass", "Evidence check", "The reported lines match the audited commit", "ok"),
+    ("evidence_gate:fail", "Evidence check", "The reported lines do not match", "danger"),
+    ("secret_matched_on_added_line", "Secret rule", "Found on a line this change added", "info"),
+    ("verifier:not_run", "Independent AI verifier", "Not run: no AI model is connected", "neutral"),
+    ("severity>=HIGH", "Severity rule", "High or critical: never dismissed automatically", "warn"),
+)
+
+
+def decision_trail(tools: int, trace: list[str], status: str) -> None:
+    """How this verdict was reached: claims first, then the rules that ran, then the result."""
+    source = "1 scanner reported it" if tools == 1 else f"{tools} scanners reported it"
+    steps: list[tuple[str, str, Tone]] = [("Claim", source, "info")]
+    for step in trace:
+        for prefix, name, text, tone in TRACE_STEPS:
+            if step.startswith(prefix):
+                steps.append((name, text, tone))
+                break
+    items = "".join(
+        f'<li><i class="prism-tone-{tone}" aria-hidden="true">{TONE_ICONS[tone]}</i>'
+        f"<b>{_e(name)}</b>{_e(text)}</li>"
+        for name, text, tone in steps
+    )
+    style, _ = present(status)
+    st.html(
+        f'<ol class="prism-trail" aria-label="How the verdict was reached">{items}'
+        f'<li><i class="prism-verdict-{style.css}" aria-hidden="true">{_e(style.icon)}</i>'
+        f"<b>Verdict</b>{_e(style.label)}</li></ol>"
+    )
 
 
 def checks(*lines: tuple[str, str, Tone]) -> None:
@@ -505,10 +832,10 @@ def evidence_band(offset: int, count: int) -> None:
     numbers in the code text are the record; this only makes them quicker to find."""
     top = EVIDENCE_PAD_PX + offset * EVIDENCE_LINE_PX
     height = count * EVIDENCE_LINE_PX
-    tint = "rgba(240, 181, 74, 0.11)"
+    tint = "rgba(183, 156, 255, 0.13)"
     st.html(
         "<style>.st-key-prism-evidence pre { background-image: "
-        f"linear-gradient(90deg, #F0B54A 2px, {_e(tint)} 2px) !important; "
+        f"linear-gradient(90deg, #B79CFF 3px, {_e(tint)} 3px) !important; "
         f"background-position: 0 {_e(top)}px !important; "
         f"background-size: 100% {_e(height)}px !important; }}</style>"
     )

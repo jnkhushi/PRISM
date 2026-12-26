@@ -29,10 +29,21 @@ CWE_FAMILY = {
     "CWE-328": "weak-crypto",
     "CWE-259": SECRET_FAMILY,
     "CWE-798": SECRET_FAMILY,
+    "CWE-22": "path-traversal",
+    "CWE-94": "code-injection",
+}
+# Bandit files these under a CWE that other tools use for something else.
+RULE_FAMILY = {
+    "bandit:B102": "code-injection",
+    "bandit:B307": "code-injection",
+    "bandit:B506": "deserialization",
 }
 
 
 def family(item: ScannerFinding) -> str:
+    special = RULE_FAMILY.get(f"{item.tool}:{item.rule_id}")
+    if special is not None:
+        return special
     if item.cwe and item.cwe in CWE_FAMILY:
         return CWE_FAMILY[item.cwe]
     return f"{item.category}:{item.cwe or item.rule_id}"

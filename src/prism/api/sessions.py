@@ -232,11 +232,13 @@ def record_audit(
     actor_user_id: uuid.UUID | None = None,
     client_ip: str | None = None,
     details: dict[str, Any] | None = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> None:
     db.add(
         AuditLogEntry(
             action=action,
             outcome=outcome,
+            workspace_id=workspace_id,
             actor_user_id=actor_user_id,
             ip_prefix=ip_prefix(client_ip),
             details=details or {},

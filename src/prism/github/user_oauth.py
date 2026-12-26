@@ -18,7 +18,7 @@ import base64
 import hashlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import httpx
@@ -160,10 +160,35 @@ def revoke_grant(
 
     False means GitHub did not confirm it; the caller still deletes its own copy.
     """
+    return _revoke("grant", http, api_url, api_version, client_id, client_secret, access_token)
+
+
+def revoke_token(
+    http: httpx.Client,
+    *,
+    api_url: str,
+    api_version: str,
+    client_id: str,
+    client_secret: SecretStr,
+    access_token: SecretStr,
+) -> bool:
+    """End one user token and leave the person's authorization and other sign-ins alone."""
+    return _revoke("token", http, api_url, api_version, client_id, client_secret, access_token)
+
+
+def _revoke(
+    what: Literal["grant", "token"],
+    http: httpx.Client,
+    api_url: str,
+    api_version: str,
+    client_id: str,
+    client_secret: SecretStr,
+    access_token: SecretStr,
+) -> bool:
     try:
         response = http.request(
             "DELETE",
-            f"{api_url.rstrip('/')}/applications/{client_id}/grant",
+            f"{api_url.rstrip('/')}/applications/{client_id}/{what}",
             auth=(client_id, client_secret.get_secret_value()),
             headers={
                 "Accept": "application/vnd.github+json",

@@ -119,14 +119,34 @@ Built and tested (see `docs/CURRENT_STATUS.md`):
 - **TH-01 (scanner suppression, 2026-12-14):** inline opt-out comments and scanner configuration files in the repository are ignored by all three tools and listed in the review (`prism/review/suppression.py`). One Opengrep option used for this is internal, so it must be re-tested on every upgrade. Residual: Gitleaks' built-in path allowlist (lock files, `node_modules`) still applies and is disclosed.
 - **A5, secrets in customer code (2026-12-14):** detected secrets are masked in evidence, messages, errors, fingerprints and reports (`prism/review/redaction.py`); diffs are not stored. Residual: undetected secrets in unknown formats.
 - **TH-01, TH-02:** verdict rules read only structured fields, so instructions to reviewers have no effect; HIGH+ findings are never dropped; claims must match the audited lines. Tests cover all of this.
-- **TH-16, TH-17 (2026-12-14):** fixture reviews are visible only to the requester. GitHub reviews are visible only to people whose access to that repository GitHub has confirmed in the last 10 minutes; everyone else gets 404. Residual: this is enforced in application code; database row-level security is not built.
+- **TH-16, TH-17 (2026-12-14):** fixture reviews are visible only to the requester. GitHub reviews are visible only to people whose access to that repository GitHub has confirmed in the last 10 minutes; everyone else gets 404. Second lock since 2026-12-15: see 7.2.
 - **TH-18:** starting a review needs the CSRF token.
 - **TH-07 (2026-12-14):** the worker requests a token for one repository, read-only, per review, and revokes nothing afterwards: it expires within an hour. It is held in memory only.
 - **TH-22, TH-27 (2026-12-14):** daily review limits, request rates, one running review per commit, size limits. Model spending limits are enforced in Postgres but nothing spends.
 - **TH-23 (2026-12-14):** the worker uses a fixed argument list and accepts no connections, but its Docker socket still equals control of the server. **Open:** rootless Docker is described in the runbook and untested.
-- **TH-24:** append-only by convention; database grants do not enforce it. **Open.**
+- **TH-24 (2026-12-15):** the API's database login can add to the audit log and read it, not change or delete. The worker can delete, because it applies the one-year limit. Residual: no hash chain; whoever controls the server can change anything.
 - **TH-26:** scanner image pinned by base digest, wheel hashes and binary checksums.
 - **Reports:** Markdown puts repository text in code spans and fences longer than any backtick run inside it; the UI shows the Markdown preview as source text, never rendered.
+
+## 7.2 Teams, billing and webhooks (2026-12-15)
+
+| ID | Threat | Control | What remains |
+|---|---|---|---|
+| TH-19 | Forged, repeated or late webhook | Signature over the raw bytes before parsing; each delivery handled once, in the same transaction as its effect; a GitHub webhook can only remove access, a payment webhook only makes PRISM ask the provider | Never tried with real senders |
+| TH-31 | One customer reads another's data because a query forgot its filter | API and worker have separate database logins without ownership. Row-level security limits the API to the signed-in person's workspaces for reviews, findings, reports, jobs, usage, billing and tokens. The whole API test suite runs as that login | Workspaces are separated, not repositories inside one. Repository and workspace names are not covered. It does not stop someone who can run their own SQL as the API |
+| TH-32 | A member gives themselves more rights | Roles are checked in the API; only owners change roles; the last owner cannot leave; a role never adds repository access | The first GitHub account administrator to sign in becomes owner |
+| TH-33 | A removed teammate returns by signing in again | Removal is remembered until an admin lets them back in | Their GitHub access is unchanged |
+| TH-34 | Access after the App is uninstalled | Webhook or hourly check ends access, cancels waiting reviews; data deleted after 30 days | Up to an hour without webhooks |
+| TH-35 | Using reviews without paying, or being charged wrongly | Limits are counted under a lock; the provider's state is fetched, never taken from a message; live keys refused until approved; no card data reaches PRISM | No real payment has been made |
+| TH-36 | A payment link leads somewhere else | Links come from the provider's API and are refused unless they are `https` on the provider's own domain | Trusts the provider |
+| TH-37 | An error reveals internals, or cannot be traced | Unexpected errors return a fixed text with an ID made by the server | – |
+| TH-38 | Deletion leaves data behind | Workspace, account and repository deletion cascade in the database, with tests | Backups keep it for 7 days; invoices are erased too, which tax law may not allow |
+
+Server-side requests go only to configured GitHub and payment addresses, never to an address from a
+customer, and redirects are not followed.
+
+**Not done:** outside security review, rootless Docker on a real server, off-site backups, an alert
+service. PRISM claims no compliance with SOC 2, ISO 27001, the GDPR or any other standard.
 
 ## 8. Security testing plan
 

@@ -1,0 +1,159 @@
+"""Keeping PRISM's copy of subscriptions equal to the payment provider's.
+
+``sync`` is the only way a provider's state gets in. It locks the workspace first and asks the
+provider second, so two webhooks at once, a repeat, or an old one can never leave older state
+behind. The hourly ``reconcile`` runs the same function, so a lost webhook heals by itself.
+"""
+
+import logging
+import uuid
+from datetime import datetime
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from prism.billing.dodo import DodoBilling
+from prism.billing.provider import BillingError, BillingProvider, SubscriptionState
+from prism.core.config import Settings
+from prism.db.models import AuditLogEntry, Invoice, Subscription, Workspace
+
+log = logging.getLogger("prism.billing")
+
+
+def provider_from_settings(settings: Settings, http: httpx.Client) -> BillingProvider | None:
+    """The configured provider, or None. ``Settings`` already refused unapproved live keys."""
+    if (
+        settings.billing_provider == "none"
+        or settings.billing_api_key is None
+        or settings.billing_webhook_secret is None
+    ):
+        return None
+    products = {"team": settings.billing_product_team, "growth": settings.billing_product_growth}
+    return DodoBilling(
+        http,
+        api_key=settings.billing_api_key,
+        webhook_secret=settings.billing_webhook_secret,
+        products={plan: product for plan, product in products.items() if product},
+    )
+
+
+def is_live(subscription: Subscription | None) -> bool:
+    """Whether the provider may still charge for this subscription."""
+    return (
+        subscription is not None
+        and subscription.provider != "manual"
+        and subscription.status in ("PENDING", "ACTIVE", "PAST_DUE", "PAUSED")
+    )
+
+
+def lock_workspace(db: Session, workspace_id: uuid.UUID) -> Workspace | None:
+    return db.get(Workspace, workspace_id, with_for_update=True, populate_existing=True)
+
+
+def sync(
+    db: Session, provider: BillingProvider, subscription_id: str, now: datetime
+) -> uuid.UUID | None:
+    """Copy one subscription and its payments. Returns the workspace, or None if unknown."""
+    workspace_id = db.scalar(
+        select(Subscription.workspace_id).where(
+            Subscription.provider == provider.name,
+            Subscription.provider_subscription_id == subscription_id,
+        )
+    )
+    if workspace_id is None:
+        workspace_id = provider.fetch(subscription_id).workspace_id
+    if workspace_id is None or lock_workspace(db, workspace_id) is None:
+        log.warning("a subscription does not belong to any workspace; nothing was changed")
+        return None
+    state = provider.fetch(subscription_id)
+    current = db.get(Subscription, workspace_id, populate_existing=True)
+    if current is not None and current.provider_subscription_id != subscription_id:
+        if state.status in ("ENDED", "PENDING"):
+            return workspace_id  # an old or unfinished one; the current one counts
+        if is_live(current):
+            # Two paid subscriptions. Keep the first and make it visible: someone must refund.
+            log.error("workspace %s has a second live subscription", workspace_id)
+            _log(db, "billing.duplicate_subscription", workspace_id, outcome="failure")
+            return workspace_id
+    _store(db, provider, workspace_id, current, state, now)
+    for payment in provider.payments(subscription_id):
+        values = {"status": "PAID" if payment.paid else "FAILED"}
+        db.execute(
+            pg_insert(Invoice)
+            .values(
+                id=uuid.uuid7(),
+                workspace_id=workspace_id,
+                provider=provider.name,
+                reference=payment.reference,
+                amount_minor=payment.amount_minor,
+                currency=payment.currency,
+                issued_at=payment.at,
+                **values,
+            )
+            .on_conflict_do_update(index_elements=["provider", "reference"], set_=values)
+        )
+    db.flush()
+    return workspace_id
+
+
+def _store(
+    db: Session,
+    provider: BillingProvider,
+    workspace_id: uuid.UUID,
+    current: Subscription | None,
+    state: SubscriptionState,
+    now: datetime,
+) -> None:
+    before = (current.status, current.plan, current.cancel_at_period_end) if current else None
+    past_due_since = None
+    if state.status == "PAST_DUE":
+        known = current.past_due_since if current and current.status == "PAST_DUE" else None
+        past_due_since = known or now
+    if current is None:
+        current = Subscription(workspace_id=workspace_id)
+        db.add(current)
+    current.provider = provider.name
+    current.provider_subscription_id = state.subscription_id
+    current.provider_customer_id = state.customer_id
+    current.plan = state.plan
+    current.next_plan = state.next_plan
+    current.status = state.status
+    current.period_start = state.period_start
+    current.period_end = state.period_end
+    current.cancel_at_period_end = state.cancel_at_period_end
+    current.past_due_since = past_due_since
+    current.updated_at = now
+    db.flush()
+    if before != (state.status, state.plan, state.cancel_at_period_end):
+        _log(db, "billing.update", workspace_id, plan=state.plan, status=state.status)
+
+
+def _log(
+    db: Session, action: str, workspace_id: uuid.UUID, *, outcome: str = "success", **details: str
+) -> None:
+    db.add(
+        AuditLogEntry(action=action, outcome=outcome, workspace_id=workspace_id, details=details)
+    )
+
+
+def reconcile(db: Session, provider: BillingProvider, now: datetime) -> int:
+    """Ask again about every subscription that may still change. Commits one at a time."""
+    ids = db.scalars(
+        select(Subscription.provider_subscription_id).where(
+            Subscription.provider == provider.name,
+            Subscription.status != "ENDED",
+            Subscription.provider_subscription_id.is_not(None),
+        )
+    ).all()
+    checked = 0
+    for subscription_id in ids:
+        try:
+            sync(db, provider, str(subscription_id), now)
+            db.commit()
+            checked += 1
+        except BillingError as exc:
+            db.rollback()
+            log.warning("billing check skipped: %s", exc)
+    return checked

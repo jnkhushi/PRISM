@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # prism-scanners: pinned static analysers for PRISM (TECH_STACK D-07 to D-11).
 # Everything is fetched at build time and verified by hash; the container runs with the
-# network disabled. Build:  docker build -t prism-scanners:0.2.0 scanners-image
+# network disabled. Build:  docker build -t prism-scanners:0.3.0 scanners-image
 FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1

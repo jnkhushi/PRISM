@@ -1,5 +1,7 @@
 # PRISM — Evaluation Plan
 
+> 2026-12-15: a first, smaller evaluation on synthetic examples exists: [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md). The plan below, on real pull requests, has not been run.
+
 > **No results exist yet.** This document defines how results will be produced. Any number that later appears in a report must be traceable to a run ID in the evaluation database.
 
 ---
