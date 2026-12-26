@@ -1,7 +1,7 @@
-# UI notes: Streamlit thin client, "Obsidian Signal"
+# UI notes: Streamlit thin client, "Violet Refraction"
 
 Status: Phase 1 pages built (2026-12-07); review pages built (2026-12-11, decisions D1–D4);
-visual redesign "Obsidian Signal" (2026-12-14), which replaced "Precision Noir".
+visual redesign "Violet Refraction" (2026-12-25), which replaced "Obsidian Signal".
 Decision record: TECH_STACK D-14 and [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAMLIT_UI.md)
 (Option B). What is built overall: [CURRENT_STATUS.md](CURRENT_STATUS.md).
 
@@ -15,10 +15,10 @@ Decision record: TECH_STACK D-14 and [PROPOSAL_STREAMLIT_UI.md](PROPOSAL_STREAML
 | Pull request detail (scope, coverage bar, changed files) | `/?repo=<id>&pr=<n>` | `views.pull_view` |
 | Sample pull request (fixture, diff, Start review) | `/?view=sample` | `review_views.sample_view` |
 | Review progress (stepper from real events, scanners, toolchain, event log, not checked) | `/?view=review&audit=<id>` | `review_views.review_view` |
-| Findings (filters, search, list beside the investigation panel) | `/?view=findings&audit=<id>&finding=<id>` | `review_views.findings_view` |
+| Findings (filters, search, three-pane desk) | `/?view=findings&audit=<id>&finding=<id>` | `review_views.findings_view` |
 | Export (JSON and Markdown downloads, Markdown shown as source) | `/?view=export&audit=<id>` | `review_views.export_view` |
-| Dashboard (the user's reviews) | `/?view=dashboard` | `review_views.dashboard_view` |
-| Evaluation (readiness, planned comparison; no runs, no metrics) | `/?view=evaluation` | `views.evaluation_view` |
+| Dashboard (verdict totals, latest review, open findings, activity, repositories, history, scanners) | `/?view=dashboard` | `review_views.dashboard_view` |
+| Evaluation (measured results, weak spots, planned comparison) | `/?view=evaluation` | `views.evaluation_view` |
 
 Navigation lives in the URL, so pages can be bookmarked and the back button works. Bad
 `repo`/`pr` values show "This link is not valid" and the API is not called. Without
@@ -30,8 +30,8 @@ Partial reviews say "Review completed with gaps" and list why; failed reviews sh
 reason. Fixture reviews carry a "Fixture review: not a GitHub pull request" badge, and the
 scanner mode (Docker or a replayed recording) is stated on the progress page.
 
-The GitHub pull request page keeps Start review disabled, explaining that GitHub reviews need
-the GitHub App, and links to the sample pull request instead.
+On a server with a GitHub App, the pull request page starts a real review. In the demo its Start
+review button is disabled, because the pull request is fictional, and it links to the sample.
 
 Verdicts: `prism_ui/verdicts.py` maps the engine's statuses to display labels (VERIFIED →
 CONFIRMED, NEEDS_HUMAN_REVIEW → NEEDS_REVIEW, UNCERTAIN → INCONCLUSIVE, REJECTED → REJECTED).
@@ -49,9 +49,10 @@ ZIP upload is deferred (not approved; see the proposal).
 
 ## Components (`src/prism_ui/components.py`)
 
-Badge, metrics strip, coverage bar, verdict bar, severity bars, page and section headers,
-notice, empty state, hero and product flow, verdict badge and legend, pipeline stepper
-(including a "Done with gaps" state), clickable row, evidence band. Rules they follow:
+Badge, metrics strip, spectrum, severity dial and bars, activity chart, coverage and verdict bars,
+meter, page and section headers, notice, empty state, hero, showcase and product flow, verdict badge, plate
+and legend, decision trail, pipeline stepper (including a "Done with gaps" state), scanner tiles,
+clickable row, evidence band. Rules they follow:
 
 - Every state has an icon and a text label as well as a colour (✓ ok, ! warning, ✕ danger,
   ◆ info, ○ neutral, ◌ not covered).
@@ -64,8 +65,7 @@ notice, empty state, hero and product flow, verdict badge and legend, pipeline s
 - A coverage bar never hides missing data. The part GitHub did not return is labelled
   "Not covered" with its count. Covered segments have at least 3:1 contrast against the
   empty track, so the two never look alike.
-- The pull request page says "Reviews of GitHub pull requests are not available yet … Nothing
-  here has been scanned." No wording suggests a PR was checked or is safe.
+- No wording on a pull request page suggests it was checked or is safe before a review ran.
 - Review pages never say "secure" or "passed". Zero findings is stated as "not a statement
   that the code is secure".
 
@@ -100,27 +100,73 @@ notice, empty state, hero and product flow, verdict badge and legend, pipeline s
 - Streamlit chrome: `toolbarMode = "minimal"`, sidebar navigation hidden, error details
   hidden from viewers (`showErrorDetails = "none"`), usage statistics off.
 
-## Motion: what Streamlit can and cannot do
+## Design: "Violet Refraction"
 
-- Every interaction reruns the script and rebuilds the elements, so CSS entrance animations
-  replay on each rerun. PRISM uses one short rise (`prism-rise`). It moves but never fades, so
-  text stays readable where animations are paused (a test checks this). The only loop is the
-  pulse on a stage that is running.
-- `st.html` runs no JavaScript, so there are no JS-driven transitions, scroll effects or
-  page transitions. Getting them would need a custom component (an iframe with its own
-  JS). That is out of scope because it widens the attack surface.
-- Hover and focus transitions are CSS only.
-- `@media (prefers-reduced-motion: reduce)` turns animation and transitions off.
-- Live progress (P2) will use `st.fragment(run_every=…)` polling (D-15), not animation.
+- One idea carries the product: a claim falls into a prism and lands on one of four verdicts. The
+  landing page, the dashboard and the review page share that drawing (`components.spectrum`).
+  Each ray is as wide as its real count. Before a verdict exists the rays are dark and the counts
+  show "—".
+- Frame: one command bar across the window, no sidebar, so every page has the full width. Below
+  1380 px it takes two rows. On small screens the page names scroll sideways.
+- Landing: the headline's light falls onto the sample pull request, shown as the engine reports
+  it. `tests/test_ui_showcase.py` runs the engine and fails if the landing copy differs.
+- Dashboard: the verdict board, a findings table beside the severity dial, then activity,
+  reviews, scanners and repositories.
+- Findings: three panes in one frame. Left, what was reported, grouped by whether this pull
+  request added it. Middle, the committed lines and how to fix them. Right, the verdict and every
+  step that led to it. Stacked on small screens, the verdict comes before the code.
+- Violet means PRISM itself (selection, primary action, work in progress). Red, amber, blue and
+  grey mean verdicts. Red, orange, yellow and green mean severity.
+- Each verdict has its own shape as well as its colour: CONFIRMED is a solid plate, NEEDS_REVIEW
+  is outlined, INCONCLUSIVE is dashed and REJECTED is faint. The four colours were checked for
+  colour-vision deficiency.
+- The severity dial points at the highest severity still open. It is a level, not a score:
+  PRISM has no risk score, so the page does not show one.
+- In a finding, the verdict plate ("Decided by fixed rules") is the loudest element. Scanner
+  messages sit in the last tab and are labelled as a claim. The AI verifier is shown as not run.
+- The two drawings are SVG files in `static/`. Streamlit's sanitiser removes SVG tags from
+  HTML, so `theme.py` embeds them in the stylesheet as data URIs.
+
+## Motion
+
+- `st.html` runs no JavaScript, so all motion is CSS, mostly `transform` and `opacity`. Drawing
+  effects needed no new dependency.
+- A page's blocks settle in once per page change. Streamlit reuses page elements, so the page
+  container alternates between two identical animations (`session.visit`), which restarts them.
+  Filtering, typing and other reruns on the same page do not replay the entrance.
+- Movement stands for news. On a review, only stages whose recorded state changed since the last
+  refresh move, and the finishing light plays only if the review ended while the person watched.
+  Opening an old review plays neither (`review_views._news`, tested).
+- Loops run only while something is really happening: the thin loading beam, the running stage
+  and the prism of a running review.
+- Numbers count up in CSS over the real number, which is always in the page as text. Values of
+  1,000 and more do not animate, because CSS counters have no thousands separator.
+- Text entrances never start at zero opacity, so pages are readable where animations are paused.
+- Scroll motion uses the browser's own `animation-timeline: view()`, with no script. Each block is
+  tied to its place in the window, so scrolling up runs the same path backwards, a rerun cannot
+  restart it, and the scroll position is never touched. Browsers without it show the page at rest.
+- Drawings of numbers do not follow the scrollbar, because half-way they would show a wrong length.
+  Where `animation-trigger` exists (Chrome, Edge) they wait until they are on screen and play once.
+  Elsewhere they play when the page opens.
+  They wait only while the page scrolls. In a window that shows the whole page the browser stops
+  tracking positions, and removing the trigger does not release a waiting drawing. So after 0.7 s
+  they switch to a second name for the same animation (`…-fit`). On paper nothing animates.
+- Long lists and tables move as one block. Contents of fold-outs and whatever the keyboard is on are
+  always fully visible.
+- A page comes in from the side it has in the navigation (`session.entrance`) and starts at its top.
+- The logo is a button over the whole mark. It opens `?view=home`, the same landing page signed-out
+  visitors see, and keeps the session.
+- `prefers-reduced-motion: reduce` turns every animation and transition off.
+- Code is shown without ligatures, so `!=` and `->` look exactly as committed.
 
 ## Accessibility
 
-- Keyboard: Streamlit's widgets are keyboard-operable; `:focus-visible` shows an indigo outline,
+- Keyboard: Streamlit's widgets are keyboard-operable; `:focus-visible` shows a violet outline,
   drawn around the whole row for clickable rows.
 - The coverage bar has `role="img"` and an `aria-label` that lists every count, including
   "Not covered".
 - Responsive rules for narrow screens are in `styles.css`. Checked in demo mode at
-  390, 768, 820, 1280 and 1440 px wide (2026-12-14).
+  390, 900 and 1440 px wide (2026-12-25).
 
 ## Running
 

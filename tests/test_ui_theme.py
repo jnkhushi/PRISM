@@ -73,7 +73,7 @@ def _solid(name: str) -> RGB:
 BG = _solid("bg")
 ELEVATED = _solid("bg-elevated")
 # The page background at the brightest point of its top glow (see .stApp in styles.css).
-PAGE_LIGHTEST = _over((125, 120, 255), 0.09, BG)
+PAGE_LIGHTEST = _over((132, 87, 240), 0.20, BG)
 BACKGROUNDS = {
     "page": PAGE_LIGHTEST,
     "elevated": ELEVATED,
@@ -118,7 +118,7 @@ def test_primary_button_text_meets_aa(fill: str) -> None:
 
 def test_glow_matches_the_stylesheet() -> None:
     """PAGE_LIGHTEST above is only meaningful while it mirrors the real gradient."""
-    assert "rgba(125, 120, 255, 0.09), transparent 70%" in CSS
+    assert "rgba(132, 87, 240, 0.20), transparent 70%" in CSS
 
 
 def test_stylesheet_survives_the_html_sanitiser() -> None:
@@ -181,3 +181,26 @@ def test_keyboard_focus_is_visible() -> None:
 def test_contrast_helper_matches_known_values() -> None:
     assert contrast((0, 0, 0), (255, 255, 255)) == pytest.approx(21.0)
     assert contrast((118, 118, 118), (255, 255, 255)) == pytest.approx(4.54, abs=0.01)
+
+
+def test_scroll_motion_is_optional_and_cannot_hide_folded_or_focused_content() -> None:
+    start = CSS.index("@media (prefers-reduced-motion: no-preference)")
+    assert "animation-timeline" not in CSS[:start]
+    block = CSS[start : CSS.index("@media (prefers-reduced-motion: reduce)", start)]
+    assert "@supports (animation-timeline: view())" in block
+    assert '[data-testid="stExpander"] [class*="prism-"] { animation: none; }' in block
+    assert ":focus-within { opacity: 1 !important;" in block
+    assert "scroll-snap" not in CSS
+
+
+def test_waiting_drawings_are_released_when_the_page_stops_scrolling() -> None:
+    """A drawing that waits to be seen would stay empty (a counter would even show 0) in a
+    window that fits the whole page. A second animation name, identical in effect, releases it."""
+    start = CSS.index("@container style(--prism-fits: 1)")
+    block = CSS[start : CSS.index("@media print", start)]
+    assert "animation-trigger: none" in block
+    for name in ("grow-x", "grow-y", "ray", "needle", "illuminate", "count", "count-hide"):
+        assert f"prism-{name}-fit" in block, name
+    for twin, body in re.findall(r"^@keyframes (prism-[a-z-]+)-fit (\{.+)$", CSS, re.MULTILINE):
+        assert f"@keyframes {twin} {body}" in CSS, twin
+    assert "@media print {\n  *, *::before, *::after { animation: none !important; }" in CSS

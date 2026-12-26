@@ -11,6 +11,7 @@ from prism_ui import components as ui
 from prism_ui import session
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.settings import get_ui_settings
+from prism_ui.workspace_views import flash, refused, show_flash
 
 GITHUB_WEB = "https://github.com/"
 WORKSPACE_STATES: dict[str, tuple[str, ui.Tone]] = {
@@ -29,19 +30,25 @@ def settings_view(client: PrismApi, me: MeResponse) -> None:
             "browser session.",
         )
         return
-    _workspaces(client.workspaces().items)
-    _stored_data(client, me)
-    _connection(client, me)
+    show_flash()
+    _workspaces(client, me, client.workspaces().items)
+    with st.container(key="prism-panel-stored"):
+        _stored_data(client, me)
+    with st.container(key="prism-panel-sessions"):
+        _security(client, me)
+    with st.container(key="prism-panel-connection"):
+        _connection(client, me)
 
 
-def _workspaces(items: list[WorkspaceOut]) -> None:
+def _workspaces(client: PrismApi, me: MeResponse, items: list[WorkspaceOut]) -> None:
     ui.section("Workspaces", "One for each GitHub account where the PRISM App is installed.")
     if not items:
         ui.empty_state("No workspace yet", "Install the PRISM GitHub App to create one.")
         return
     for n, workspace in enumerate(items, start=1):
         with st.container(key=f"prism-panel-workspace-{n}"):
-            st.text(workspace.login)
+            with st.container(key=f"prism-title-workspace-{n}"):
+                st.text(workspace.login)
             ui.badges(WORKSPACE_STATES[workspace.status])
             ui.facts(
                 (
@@ -50,11 +57,83 @@ def _workspaces(items: list[WorkspaceOut]) -> None:
                 ),
                 ("Reviews kept for", f"{workspace.retention_days} days, then deleted"),
             )
+            if not workspace.connected:
+                ui.notice(
+                    "Not connected to GitHub",
+                    "The PRISM App is uninstalled or suspended for this account. If it stays "
+                    "uninstalled, PRISM deletes the stored reviews after 30 days.",
+                    "warn",
+                )
             if workspace.status == "PENDING":
                 st.caption(
                     "PRISM switches on new workspaces by hand. You can browse pull requests and "
                     "run the sample review until then."
                 )
+
+            if workspace.my_role != "MEMBER":
+                _retention(client, me, workspace)
+            if workspace.my_role == "OWNER":
+                _delete_workspace(client, me, workspace)
+
+
+def _retention(client: PrismApi, me: MeResponse, workspace: WorkspaceOut) -> None:
+    days = st.number_input(
+        "Days to keep reviews",
+        min_value=1,
+        max_value=365,
+        value=workspace.retention_days,
+        key=f"retention-{workspace.id}",
+    )
+    if days < workspace.retention_days:
+        st.caption("Reviews older than this are deleted for good within the hour.")
+    if st.button(
+        "Save", key=f"retention-save-{workspace.id}", disabled=days == workspace.retention_days
+    ):
+        try:
+            client.set_retention(workspace.id, int(days), me.csrf_token)
+        except ApiError as exc:
+            refused(exc)
+            return
+        flash("Saved", f"Reviews are now kept for {int(days)} days.")
+
+
+def _delete_workspace(client: PrismApi, me: MeResponse, workspace: WorkspaceOut) -> None:
+    with st.expander("Delete this workspace"):
+        st.text(
+            "Erases its reviews, members, usage and billing history for everyone. This cannot "
+            "be undone. Export what you need first, and uninstall the App on GitHub as well."
+        )
+        typed = st.text_input(
+            "Type the account name to confirm", key=f"delete-name-{workspace.id}", max_chars=64
+        )
+        same = typed.strip().lower() == workspace.login.lower()
+        if st.button("Delete workspace", key=f"delete-{workspace.id}", disabled=not same):
+            try:
+                count = client.delete_workspace(workspace.id, typed, me.csrf_token)
+            except ApiError as exc:
+                refused(exc)
+                return
+            flash("Workspace deleted", f"{count} review(s) were permanently deleted.")
+
+
+def _security(client: PrismApi, me: MeResponse) -> None:
+    ui.section("Where you are signed in", "A sign-in ends after 12 hours without use.")
+    rows = client.sessions().items
+    st.dataframe(
+        [
+            {
+                "Signed in (UTC)": f"{s.created_at:%Y-%m-%d %H:%M}",
+                "Last used (UTC)": f"{s.last_seen_at:%Y-%m-%d %H:%M}",
+                "This one": "Yes" if s.current else "",
+            }
+            for s in rows
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    if len(rows) > 1 and st.button("Sign out everywhere else"):
+        client.end_other_sessions(me.csrf_token)
+        flash("Signed out", "Only this browser is still signed in.")
 
 
 def _stored_data(client: PrismApi, me: MeResponse) -> None:

@@ -13,6 +13,8 @@ from prism_ui.settings import get_ui_settings
 
 DEMO_ENTERED = "prism_demo_entered"
 DEMO_REVIEWS = "prism_demo_reviews"
+VISIT = "prism_visit"
+PLACE = "prism_place"
 LEFT_NOTICE = "prism_left"  # shown once on the landing page after disconnecting
 
 # Tests replace these two hooks; nothing else in the app needs to know about them.
@@ -40,6 +42,47 @@ def api() -> PrismApi:
         timeout=settings.request_timeout_seconds,
         transport=transport_override,
     )
+
+
+def visit(page: str, slot: str = VISIT) -> int:
+    """Counts how often what is shown in ``slot`` changed (by default: the page).
+
+    Reruns that show the same thing keep the number, so an entrance animation (which side of
+    ``a``/``b`` a container is on) plays once per change."""
+    last, count = st.session_state.get(slot, ("", 0))
+    if last != page:
+        count += 1
+        st.session_state[slot] = (page, count)
+    return int(count)
+
+
+def open_page(params: dict[str, str]) -> None:
+    """Go to another page of the app.
+
+    The whole address changes at once. Every separate change is a step in the browser's history,
+    so clearing it first would make Back stop at an empty address that shows a different page."""
+    if st.query_params.to_dict() != params:
+        st.query_params.from_dict(params)
+    st.rerun()
+
+
+def entrance(page: str, place: float) -> str:
+    """How the current page came in: a side that alternates per visit, and a direction.
+
+    ``place`` is where the page stands in the navigation. Going to a later page moves one way,
+    going back the other. Reruns of the same page keep both, so nothing moves again."""
+    previous, way = st.session_state.get(PLACE, (place, "next"))
+    before = visits()
+    count = visit(page)
+    if count != before:
+        way = "back" if place < previous else "next"
+        st.session_state[PLACE] = (place, way)
+    return f"{'a' if count % 2 else 'b'}-{way}"
+
+
+def visits() -> int:
+    """The current visit's number."""
+    return int(st.session_state.get(VISIT, ("", 0))[1])
 
 
 def enter_demo() -> None:
