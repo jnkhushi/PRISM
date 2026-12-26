@@ -24,7 +24,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from prism.api.authz import REPO_ACCESS_TTL, AccessDecision, check_repo_access
+from prism.api.authz import (
+    REPO_ACCESS_TTL,
+    AccessDecision,
+    active_member_of,
+    check_repo_access,
+)
 from prism.api.deps import AuthDep, CsrfAuthDep, DbDep, SettingsDep
 from prism.api.problems import ProblemError
 from prism.api.repos import ClientFactoryDep, ensure_fresh, github_problem, viewable_repo
@@ -41,6 +46,7 @@ from prism.api.schemas import (
     ScannerRunOut,
 )
 from prism.api.sessions import record_audit, utcnow
+from prism.billing.usage import count_review, credit_review, entitlement
 from prism.core.config import Settings
 from prism.db.models import (
     AUDIT_TERMINAL,
@@ -55,6 +61,7 @@ from prism.db.models import (
     Repository,
     ScannerRunRow,
     Workspace,
+    WorkspaceMember,
 )
 from prism.github.fetch import MAX_CHANGED_FILES
 from prism.github.rest import GitHubApiError, GitHubRestClient
@@ -278,8 +285,8 @@ def _active_twin(db: Session, audit: Audit) -> Audit | None:
     ).first()
 
 
-def _take_daily_slot(db: Session, workspace_id: uuid.UUID) -> None:
-    """Count this review against the customer's daily limit. The row lock stops a race."""
+def _take_review(db: Session, workspace_id: uuid.UUID) -> None:
+    """Check the daily safety limit and the plan. The row lock stops two requests racing."""
     workspace = db.get(Workspace, workspace_id, with_for_update=True, populate_existing=True)
     if workspace is None:
         raise ProblemError(404, "not-found", "Not found")
@@ -292,6 +299,21 @@ def _take_daily_slot(db: Session, workspace_id: uuid.UUID) -> None:
             "review-limit",
             "Daily review limit reached",
             detail=f"{workspace.daily_review_limit} reviews per day (UTC). It resets at midnight.",
+        )
+    allowed = entitlement(db, workspace, utcnow())
+    if allowed.payment_overdue:
+        raise ProblemError(
+            402,
+            "payment-overdue",
+            "New reviews are paused until the payment goes through",
+            detail="An owner can fix it under Plan and billing. Existing reviews stay readable.",
+        )
+    if allowed.remaining == 0:
+        raise ProblemError(
+            402,
+            "plan-limit",
+            f"All {allowed.limit} reviews in the {allowed.plan.name} plan are used",
+            detail=f"The next ones are available from {allowed.window_end:%d %B %Y} (UTC).",
         )
     workspace.usage_count += 1
 
@@ -309,9 +331,11 @@ def _enqueue(viewer: Viewer, audit: Audit, request: Request) -> AuditOut | JSONR
         return response
     try:
         if audit.workspace_id is not None:
-            _take_daily_slot(db, audit.workspace_id)
+            _take_review(db, audit.workspace_id)
         db.add(audit)
         db.flush()
+        if audit.workspace_id is not None:
+            count_review(db, audit.workspace_id, audit.id, utcnow())
     except ProblemError:
         db.rollback()
         raise
@@ -326,12 +350,16 @@ def _enqueue(viewer: Viewer, audit: Audit, request: Request) -> AuditOut | JSONR
         details["fixture_id"] = audit.fixture_id
     else:
         details |= {"repository_id": str(audit.repository_id), "pr": str(audit.pr_number)}
-    _log(viewer, request, "audit.create", details)
+    _log(viewer, request, "audit.create", details, audit)
     db.commit()
     return _audit_out(viewer, audit, detail=False)
 
 
-def _log(viewer: Viewer, request: Request, action: str, details: dict[str, str]) -> None:
+def _log(
+    viewer: Viewer, request: Request, action: str, details: dict[str, str], audit: Audit
+) -> None:
+    if audit.workspace_id is not None:
+        details = {**details, "repository": audit.repository, "pr": str(audit.pr_number)}
     record_audit(
         viewer.db,
         action,
@@ -339,6 +367,7 @@ def _log(viewer: Viewer, request: Request, action: str, details: dict[str, str])
         actor_user_id=viewer.user_id,
         client_ip=request.client.host if request.client else None,
         details=details,
+        workspace_id=audit.workspace_id,
     )
 
 
@@ -352,9 +381,11 @@ def list_audits(viewer: ViewerDep, repository_id: uuid.UUID | None = None) -> Au
         select(Repository.id)
         .join(RepoAccess, RepoAccess.repository_id == Repository.id)
         .join(Installation, Installation.id == Repository.installation_id)
+        .join(WorkspaceMember, active_member_of(Installation.workspace_id, user_id))
         .where(
             RepoAccess.user_id == user_id,
             RepoAccess.checked_at >= utcnow() - REPO_ACCESS_TTL,
+            Installation.removed_at.is_(None),
             Installation.suspended_at.is_(None),
             Installation.workspace_id == Audit.workspace_id,
         )
@@ -399,7 +430,9 @@ def cancel_audit(
     audit.finished_at = utcnow()
     if job is not None and job.state == "READY":
         job.state = "DONE"
-    _log(viewer, request, "audit.cancel", {"audit_id": str(audit.id)})
+    if audit.started_at is None:
+        credit_review(db, audit.id, utcnow())  # no work was done
+    _log(viewer, request, "audit.cancel", {"audit_id": str(audit.id)}, audit)
     db.commit()
     return _audit_out(viewer, audit, detail=True)
 
@@ -411,7 +444,7 @@ def delete_audit(
     """Permanently delete a review with its findings, evidence and reports."""
     audit = _managed_audit(viewer, audit_id)
     viewer.db.execute(delete(Audit).where(Audit.id == audit.id))
-    _log(viewer, request, "audit.delete", {"audit_id": str(audit_id)})
+    _log(viewer, request, "audit.delete", {"audit_id": str(audit_id)}, audit)
     viewer.db.commit()
     return Response(status_code=204)
 

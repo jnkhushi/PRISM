@@ -19,7 +19,14 @@ from prism.api.authz import (
     permission_from_github,
     permission_rank,
 )
-from prism.db.models import Installation, RepoAccess, Repository, User
+from prism.db.models import (
+    Installation,
+    RepoAccess,
+    Repository,
+    User,
+    Workspace,
+    WorkspaceMember,
+)
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 _ids = count(1000)
@@ -33,9 +40,17 @@ def _user(db: Session) -> User:
     return user
 
 
+def _workspace(db: Session, n: int) -> Workspace:
+    workspace = Workspace(github_account_id=n, login=f"org{n}", status="ACTIVE")
+    db.add(workspace)
+    db.flush()
+    return workspace
+
+
 def _repo(db: Session, *, suspended: bool = False) -> Repository:
     n = next(_ids)
     installation = Installation(
+        workspace_id=_workspace(db, n).id,
         github_installation_id=n,
         account_login=f"org{n}",
         account_type="Organization",
@@ -59,7 +74,19 @@ def _grant(
     repo: Repository,
     permission: str = "read",
     age: timedelta = timedelta(),
+    member: str | None = "ACTIVE",
 ) -> None:
+    workspace_id = repo.installation.workspace_id
+    if member and db.get(WorkspaceMember, (workspace_id, user.id)) is None:
+        db.add(
+            WorkspaceMember(
+                workspace_id=workspace_id,
+                user_id=user.id,
+                role="MEMBER",
+                status=member,
+                confirmed_at=NOW,
+            )
+        )
     db.add(
         RepoAccess(
             user_id=user.id, repository_id=repo.id, permission=permission, checked_at=NOW - age
@@ -124,6 +151,23 @@ def test_grant_dated_in_the_future_is_not_trusted(db: Session) -> None:
     _grant(db, user, repo, age=-timedelta(hours=1))
 
     assert check_repo_access(db, user.id, repo.id, now=NOW) is AccessDecision.STALE
+
+
+@pytest.mark.parametrize("member", [None, "REMOVED"])
+def test_github_access_without_active_membership_denies(db: Session, member: str | None) -> None:
+    user, repo = _user(db), _repo(db)
+    _grant(db, user, repo, "admin", member=member)
+
+    assert check_repo_access(db, user.id, repo.id, now=NOW) is AccessDecision.NO_ACCESS
+
+
+def test_uninstalled_app_denies_even_admins(db: Session) -> None:
+    user, repo = _user(db), _repo(db)
+    _grant(db, user, repo, "admin")
+    repo.installation.removed_at = NOW
+    db.flush()
+
+    assert check_repo_access(db, user.id, repo.id, now=NOW) is AccessDecision.NO_ACCESS
 
 
 def test_suspended_installation_denies_even_admins(db: Session) -> None:

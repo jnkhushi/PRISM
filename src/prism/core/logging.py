@@ -9,9 +9,13 @@ import json
 import logging
 import re
 import sys
+from contextvars import ContextVar
 from datetime import UTC, datetime
 
 REDACTED = "[REDACTED]"
+
+# Set per request by the API, so every line of one request can be found together.
+request_id: ContextVar[str | None] = ContextVar("prism_request_id", default=None)
 
 # Each entry is (pattern, replacement). Keep patterns specific enough not to mangle ordinary
 # text; tests in tests/test_logging_scrub.py pin the expected behaviour.
@@ -68,6 +72,9 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": scrub(record.getMessage()),
         }
+        current = request_id.get()
+        if current:
+            entry["request_id"] = current
         if record.exc_info:
             entry["exception"] = scrub(self.formatException(record.exc_info))
         return json.dumps(entry)

@@ -85,6 +85,8 @@ class Workspace(Base):
     daily_review_limit: Mapped[int] = mapped_column(
         Integer, nullable=False, default=50, server_default="50"
     )
+    # Replaces the plan's monthly number, e.g. for a pilot. NULL: the plan decides.
+    monthly_review_limit: Mapped[int | None] = mapped_column(Integer)
     retention_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=90, server_default="90"
     )
@@ -92,6 +94,38 @@ class Workspace(Base):
     usage_day: Mapped[date | None] = mapped_column(Date)
     usage_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = _created_at()
+
+
+WORKSPACE_ROLES = ("MEMBER", "ADMIN", "OWNER")  # lowest to highest
+
+
+class WorkspaceMember(Base):
+    """A person in a customer's workspace, and what they may manage there.
+
+    A role never opens a repository: GitHub alone decides who can read code. It decides who
+    may manage people, retention and billing. REMOVED keeps someone out even while GitHub
+    still gives them access.
+    """
+
+    __tablename__ = "workspace_members"
+    __table_args__ = (
+        CheckConstraint("role IN ('OWNER', 'ADMIN', 'MEMBER')", name="role"),
+        CheckConstraint("status IN ('ACTIVE', 'REMOVED')", name="status"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="ACTIVE", server_default="ACTIVE"
+    )
+    joined_at: Mapped[datetime] = _created_at()
+    # When GitHub last confirmed this person can read something in the workspace.
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class Installation(Base):
@@ -115,6 +149,8 @@ class Installation(Base):
         JSONB, nullable=False, default=dict, server_default="{}"
     )
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when the App was uninstalled. Final: GitHub gives a new installation a new ID.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
 
     repositories: Mapped[list[Repository]] = relationship(back_populates="installation")
@@ -230,6 +266,10 @@ class AuditLogEntry(Base):
     )
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # Whose event it is, so a workspace's admins can see their own and nobody else's.
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="SET NULL"), index=True
     )
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     target_type: Mapped[str | None] = mapped_column(String(32))
@@ -453,3 +493,89 @@ class Report(Base):
     markdown: Mapped[str] = mapped_column(Text, nullable=False)
     manifest: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     generated_at: Mapped[datetime] = _created_at()
+
+
+# --- Plans, usage and billing (prism.billing) ---------------------------------------------------
+
+SUBSCRIPTION_STATUSES = ("PENDING", "ACTIVE", "PAST_DUE", "PAUSED", "ENDED")
+
+
+class Subscription(Base):
+    """What a workspace pays for. A copy of the payment provider's answer, never of a webhook."""
+
+    __tablename__ = "subscriptions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING', 'ACTIVE', 'PAST_DUE', 'PAUSED', 'ENDED')", name="status"
+        ),
+        CheckConstraint("period_end > period_start", name="period"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    # "manual" is an agreement the operator recorded, e.g. a pilot paid by bank transfer.
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_subscription_id: Mapped[str | None] = mapped_column(String(128), unique=True)
+    provider_customer_id: Mapped[str | None] = mapped_column(String(128))
+    plan: Mapped[str] = mapped_column(String(32), nullable=False)
+    next_plan: Mapped[str | None] = mapped_column(String(32))  # a downgrade waiting to apply
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    past_due_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Invoice(Base):
+    """One payment or attempt, for the billing history. Holds no card or bank details."""
+
+    __tablename__ = "invoices"
+    __table_args__ = (
+        CheckConstraint("status IN ('PAID', 'FAILED', 'DUE')", name="status"),
+        CheckConstraint("amount_minor >= 0", name="amount_minor"),
+        Index("uq_invoices_provider_reference", "provider", "reference", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)  # cents, paise
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UsageRecord(Base):
+    """One review counted against a plan. Deleting the review does not remove it."""
+
+    __tablename__ = "usage_records"
+    __table_args__ = (Index("ix_usage_records_workspace_id_at", "workspace_id", "at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid7)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    audit_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("audits.id", ondelete="SET NULL"), unique=True
+    )
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Given back: the review failed, or was cancelled before any work was done.
+    credited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WebhookDelivery(Base):
+    """A webhook that was already handled, so a repeat does nothing. The body is not kept."""
+
+    __tablename__ = "webhook_deliveries"
+
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)  # github, or a provider
+    delivery_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    event: Mapped[str] = mapped_column(String(64), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )

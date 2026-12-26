@@ -5,26 +5,29 @@
 """
 
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from prism import __version__
 from prism.api.account import router as account_router
 from prism.api.audits import router as audits_router
 from prism.api.auth import router as auth_router
-from prism.api.problems import install_problem_handler
+from prism.api.billing import router as billing_router
+from prism.api.problems import install_problem_handler, with_request_id
 from prism.api.ratelimit import RateLimiter
 from prism.api.repos import router as repos_router
+from prism.api.webhooks import router as webhooks_router
+from prism.api.workspaces import router as workspaces_router
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
-from prism.db.models import WorkerHeartbeat
+from prism.monitoring import queue_status
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -58,6 +61,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(repos_router)
     app.include_router(audits_router)
     app.include_router(account_router)
+    app.include_router(workspaces_router)
+    app.include_router(billing_router)
+    app.include_router(webhooks_router)
 
     @app.middleware("http")
     async def security_headers(
@@ -69,6 +75,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Reviews hold customer code: no browser or proxy may keep a copy.
         response.headers.setdefault("Cache-Control", "no-store")
         return response
+
+    app.middleware("http")(with_request_id)  # added last, so it wraps everything above
 
     @app.get("/api/health", tags=["ops"])
     def health() -> dict[str, str]:
@@ -87,17 +95,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health/worker", tags=["ops"])
     def worker_health() -> JSONResponse:
-        """503 when no worker has looked for work lately: reviews would wait forever."""
+        """503 when no worker looked for work lately, or a review has waited far too long."""
         try:
-            with engine.connect() as connection:
-                seen = connection.execute(select(func.max(WorkerHeartbeat.last_seen_at))).scalar()
+            with Session(engine) as session:
+                status = queue_status(session, settings, datetime.now(UTC))
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, 503)
-        # A worker reports between reviews, so one long review must not look like a failure.
-        limit = timedelta(seconds=settings.job_lease_seconds + 60)
-        if seen is None or datetime.now(UTC) - seen > limit:
-            return JSONResponse({"status": "no-worker"}, 503)
-        return JSONResponse({"status": "ok"})
+        return JSONResponse({"status": status}, 200 if status == "ok" else 503)
 
     return app
 

@@ -23,6 +23,7 @@ from prism.api.sessions import (
 )
 from prism.core.config import Settings
 from prism.core.crypto import equal
+from prism.db.access import act_as_user
 from prism.db.models import User, UserSession
 
 CSRF_HEADER = "X-CSRF-Token"
@@ -79,6 +80,7 @@ def current_auth(request: Request, db: DbDep) -> Authenticated:
     session = resolve_session(db, raw, utcnow())
     if session is None or raw is None:
         raise ProblemError(401, "not-authenticated", "Sign in required")
+    act_as_user(db, session.user_id)
     user = db.get(User, session.user_id)
     if user is None:
         raise ProblemError(401, "not-authenticated", "Sign in required")

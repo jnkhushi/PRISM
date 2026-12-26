@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
+from prism.billing.usage import credit_review
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
 from prism.db.models import (
@@ -152,6 +153,7 @@ def _fail_audit(session: Session, audit_id: uuid.UUID, reason: str) -> None:
         audit.status = "FAILED"
         audit.failure_reason = reason
         audit.finished_at = utcnow()
+        credit_review(session, audit.id, utcnow())  # no report, so it does not count
 
 
 def _persist(session: Session, audit: Audit, result: ReviewResult) -> None:
@@ -254,6 +256,8 @@ def load_github_source(
             raise SourceError("the repository now belongs to a different GitHub account")
         if workspace.status != "ACTIVE":
             raise SourceError("this workspace is not active")
+        if installation.removed_at is not None:
+            raise SourceError("the PRISM GitHub App was uninstalled")
         if installation.suspended_at is not None:
             raise SourceError("the PRISM GitHub App is suspended for this account")
         pinned = (audit.base_sha, audit.head_sha)
