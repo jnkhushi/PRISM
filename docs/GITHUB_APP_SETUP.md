@@ -1,0 +1,183 @@
+# Connecting PRISM to real GitHub
+
+Updated 2026-12-24. How to register PRISM's GitHub App, what it needs, and how to prove the
+connection step by step. GitHub's rules below were checked against docs.github.com on 2026-12-19 and 2026-12-24.
+
+## Where things stand
+
+| Part | Built | Proven against real GitHub |
+|---|---|---|
+| App sign-in token (JWT signed with the App's key) | Yes | No |
+| Read-only token for one repository, refused if GitHub grants anything else | Yes | No |
+| User sign-in (OAuth web flow with PKCE, expiring tokens, single-use refresh) | Yes | No |
+| Listing installations, repositories and open pull requests | Yes | No |
+| Fetching a pull request's changed files by Git object ID | Yes | **Once**, on a public Flask pull request, without sign-in or an App |
+| Webhooks (uninstall, removed repositories, authorization revoked) | Yes | No |
+| Sessions, access checks, reviews, reports | Yes, stored in Postgres | No |
+
+Every "Yes" is covered by tests against a simulated GitHub (`tests/github_fake.py`). The simulation
+follows GitHub's documentation. What it cannot prove is that the documentation, the App settings and
+PRISM agree in practice.
+
+## Two Apps, not one
+
+Register a **development App** now and a separate **production App** when a server exists. The
+development App points at this computer and can only be installed on the owner's account. The
+production App needs a public HTTPS address and is set up in [RUNBOOK.md](RUNBOOK.md) §1.
+
+## Registering the development App
+
+GitHub → profile picture → **Settings** → **Developer settings** → **GitHub Apps** →
+**New GitHub App**.
+
+| Field | Value | Why |
+|---|---|---|
+| GitHub App name | Anything unique, for example `PRISM Dev <name>` | Shown on the install and sign-in screens |
+| Homepage URL | The public repository's URL | Required by the form |
+| Callback URL | `http://127.0.0.1:8000/api/auth/github/callback` | Where GitHub returns after sign-in. Must match `PRISM_GITHUB_OAUTH_REDIRECT_URL` exactly |
+| Expire user authorization tokens | **On** | PRISM expects 8-hour tokens with a refresh token. GitHub makes this compulsory for new Apps from 5 January 2027 |
+| Request user authorization (OAuth) during installation | Off | PRISM signs people in separately |
+| Enable Device Flow | Off | Not used |
+| Setup URL, Redirect on update | Empty | Not used |
+| Webhook → Active | **Off** | GitHub cannot reach this computer. PRISM notices uninstalls through its hourly check instead |
+| Repository permissions | **Contents: Read-only**, **Metadata: Read-only**, **Pull requests: Read-only** | Select all three by hand: GitHub gives an App no permissions by default. Leave everything else at "No access" |
+| Organization and account permissions | No access | Not used |
+| Where can this GitHub App be installed? | **Only on this account** | Nobody else can install a development App |
+
+Then **Create GitHub App**, and on the App's page:
+
+1. Note the **Client ID** (it starts with `Iv`; it is not the numeric App ID) and the App's URL name,
+   the last part of `github.com/apps/<name>`.
+2. **Generate a new client secret.** GitHub shows it once.
+3. **Generate a private key.** A `.pem` file downloads. GitHub keeps only the public half, so this
+   file is the only copy. Move it to a folder outside the PRISM project.
+4. Put the values in the local `.env` file, which is never committed:
+
+   ```
+   PRISM_GITHUB_APP_CLIENT_ID=<client ID>
+   PRISM_GITHUB_APP_CLIENT_SECRET=<client secret>
+   PRISM_GITHUB_APP_PRIVATE_KEY_FILE=<path to the .pem outside the project>
+   PRISM_GITHUB_APP_SLUG=<URL name>
+   ```
+
+   Never send these values by message, paste them into a document or commit them. If one leaks,
+   delete it on the App's page and create a new one.
+
+## Installing it on a test repository
+
+1. Create a **private** repository under your own account with a small Python project. Use your
+   own code, not a client's or an employer's.
+2. Open a pull request in it that changes a few Python files. A deliberately unsafe line, such as
+   `subprocess.call(cmd, shell=True)`, shows whether findings come through.
+3. On the App's page choose **Install App** → your account → **Only select repositories** → that
+   repository.
+
+PRISM reads the changed files and nothing else. They stay on this computer and are deleted after the
+review. No AI provider receives them: model calls are switched off in code.
+
+## Proving the connection
+
+Each stage proves more, and only the last two need a database.
+
+| Stage | Proves | Needs | State |
+|---|---|---|---|
+| 1. Tests without Docker or Postgres | The GitHub client, sign-in rules, key formats, the screens | Nothing shared | **Available** |
+| 2. `prism-github-check` | The real App: its key, permissions, installation, the private repository, the pull request, fetching its files; optionally a real sign-in | The App and `.env` values. No Docker, no database | **Built**, tested against the simulation. Not yet run against the real GitHub |
+| 3. Full local run | Sign-in, sessions, access checks, a stored review with real scanners | A Postgres database and Docker for PRISM alone | Waiting for permission to use a database and Docker |
+| 4. Production | Webhooks, HTTPS, the production App | A server and a domain | Not started |
+
+### Stage 1: tests without shared infrastructure
+
+The full suite needs Postgres and the scanner image. The GitHub client, the sign-in rules and
+`prism-github-check` need neither:
+
+```powershell
+uv run pytest tests/test_github_check.py tests/test_github_rest.py tests/test_github_app_auth.py
+```
+
+### Stage 2: `prism-github-check`
+
+A command that talks only to GitHub, with the same code a real review uses. It needs no database and
+no Docker.
+
+**Install.** From the project folder, `uv sync` adds the command. It needs nothing else.
+
+**Configure.** Register the App, install it on a test repository and fill in the four `.env` values
+as described above. Run the command from the project folder, because `.env` is read from there.
+
+**Run.** Start with the App alone:
+
+```powershell
+uv run prism-github-check
+```
+
+Then read the newest open pull request of the test repository:
+
+```powershell
+uv run prism-github-check --repo owner/name
+```
+
+Then sign in as a person as well. Stop `prism-api` first, because both use the callback port:
+
+```powershell
+uv run prism-github-check --repo owner/name --sign-in
+```
+
+| Option | Effect |
+|---|---|
+| `--repo OWNER/NAME` | Also reads this repository. Type the name exactly as GitHub shows it |
+| `--pull NUMBER` | Reads this pull request, open or closed, instead of the open one updated last |
+| `--sign-in` | Also signs a person in, in the browser. Needs the client secret |
+
+**What it checks**
+
+| Part | Steps |
+|---|---|
+| GitHub App | Settings and key file; GitHub accepts the key; permissions are exactly the three read-only ones; webhook events; every installation, with its permissions and whether it covers all repositories |
+| Repository | The App can reach it; a token limited to this repository reaches exactly this repository; open pull requests; the changed files are fetched, checked against their Git IDs and compared with GitHub's own list |
+| Sign-in as a person | The browser sign-in with PKCE; who signed in; whether they can reach the repository; tokens end and can be renewed; the token is ended afterwards |
+
+**Reading the result.** Each line starts with `PASS`, `WARN`, `FAIL` or `SKIP`, with advice below it
+when there is something to do. The last lines count them and name what was not checked. The exit code
+is 0 when nothing failed, 1 when something did, 2 for wrong arguments and 130 when interrupted. A
+warning does not change the exit code, so read them.
+
+| Message | Usual cause |
+|---|---|
+| The client ID and key do not belong to the same App | A value from another App, a deleted key, or a wrong clock |
+| A permission is missing or not needed | The App's page. After a change, the account's owner must accept it in the installation's settings |
+| The App cannot reach the repository | A spelling mistake, or the repository is not selected in the installation |
+| The callback port is in use | `prism-api` is running |
+| Nobody finished the sign-in in time | The App's callback URL differs from `PRISM_GITHUB_OAUTH_REDIRECT_URL` |
+
+**What it does to protect you**
+
+- It cannot change a repository or a pull request. Its HTTP client refuses every request except
+  reads, token requests and ending the sign-in token it created.
+- It prints no tokens, keys, secrets, code, file names or pull request titles. It does print the
+  names of the App, of the accounts that installed it, of the chosen repository and of the person who
+  signs in. Look at the output before sharing it.
+- Changed files go to a new temporary folder and are deleted before the command ends, also after an
+  error or Ctrl+C. If deleting fails, that is a failure and the folder is named.
+- Sign-in tokens stay in memory. Only the token of this check is ended, so other sign-ins continue.
+
+**Limits**
+
+- Deleting is ordinary deletion. It does not overwrite the disk, and it cannot happen if the
+  process is killed or the computer loses power. Folders named `prism-github-check-…` left in the
+  temporary folder can be deleted by hand.
+- The App's tokens for the repository are not ended early. They are read-only, are never stored and
+  end after one hour.
+- A public repository does not prove access to private code. The command warns about it.
+- Sign-in works only with a callback address on this computer, so not with the production App.
+- One repository and one pull request are read per run.
+- It does not cover the database, the separation of customers, the worker, the scanners, webhooks or
+  PRISM's screens. Stages 3 and 4 do.
+
+## Open questions only a real App can answer
+
+- Whether the callback may be plain `http` on `127.0.0.1`. GitHub documents such addresses for OAuth
+  apps, and does not mention them for GitHub Apps. `--sign-in` answers this.
+- Whether GitHub's real answers match the simulation in every field PRISM reads. Stage 2
+  shows differences one step at a time.
+- Rate limits during repository listing for accounts with many repositories.

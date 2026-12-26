@@ -98,6 +98,33 @@ def test_jwt_claims_follow_github_rules(
     assert 0 < lifetime <= 600  # GitHub's maximum is 10 minutes
 
 
+def test_key_in_the_format_github_downloads_signs_a_valid_jwt(
+    private_key: rsa.RSAPrivateKey, settings: Settings, tmp_path: Path
+) -> None:
+    # GitHub hands out keys in the older PKCS#1 ("RSA") format, not the PKCS#8 used above.
+    pem = private_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+    assert "RSA" in pem.splitlines()[0]
+    key_file = tmp_path / "downloaded.pem"
+    key_file.write_text(pem, encoding="ascii")
+    configured = settings.model_copy(
+        update={"github_app_client_id": CLIENT_ID, "github_app_private_key_file": key_file}
+    )
+
+    token = create_app_jwt(GitHubAppCredentials.from_settings(configured), now=NOW)
+
+    claims = jwt.decode(
+        token,
+        private_key.public_key(),
+        algorithms=["RS256"],
+        options={"verify_exp": False, "verify_iat": False},
+    )
+    assert claims["iss"] == CLIENT_ID
+
+
 def test_jwt_signature_does_not_verify_with_another_key(credentials: GitHubAppCredentials) -> None:
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     token = create_app_jwt(credentials, now=NOW)
