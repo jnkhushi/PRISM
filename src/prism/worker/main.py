@@ -49,6 +49,7 @@ from prism.db.models import (
 from prism.github.app_auth import (
     GitHubAppAuthError,
     GitHubAppCredentials,
+    create_app_jwt,
     mint_installation_token,
 )
 from prism.github.fetch import fetch_pull_source
@@ -451,6 +452,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
+    if settings.github_app_ready:
+        # The API accepts reviews on the strength of this key. Without the check, each one would
+        # fail later, with a message that blames GitHub.
+        try:
+            create_app_jwt(GitHubAppCredentials.from_settings(settings))
+        except GitHubAppAuthError as exc:
+            log.error("worker not started: %s", exc)
+            return 1
     engine = make_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     factory = sessionmaker(engine, expire_on_commit=False)
     worker_id = f"{socket.gethostname()}-{os.getpid()}"[:64]

@@ -73,6 +73,11 @@ def test_only_the_worker_holds_the_private_key(services: dict[str, Any]) -> None
         assert holds == (name == "worker"), name
 
 
+def test_postgres_keeps_rejected_rows_out_of_its_own_log(services: dict[str, Any]) -> None:
+    # "terse" leaves out DETAIL, which is where Postgres quotes the whole row.
+    assert services["postgres"]["command"] == ["postgres", "-c", "log_error_verbosity=terse"]
+
+
 # --- Backups ------------------------------------------------------------------------------------
 
 
@@ -175,4 +180,27 @@ def test_a_backup_by_hand_reports_its_result(backups: Backups, dump_ok: bool) ->
     result = backups.run("--once")
     assert (result.returncode == 0) == dump_ok
     assert ("prism-expired.dump" in backups.files) == (not dump_ok)
-    assert ".partial" not in backups.files
+    assert not [name for name in backups.files if name.startswith(".partial")]
+
+
+def test_backups_that_overlap_do_not_mix(backups: Backups) -> None:
+    # While the first dump is half written, a second backup runs from start to finish.
+    backups.tool(
+        "pg_dump",
+        'for a in "$@"; do case $a in --file=*) file="${a#--file=}";; esac; done\n'
+        'exec 3> "$file"; echo "${WHO:-first} starts" >&3\n'
+        f'[ -n "${{WHO:-}}" ] || WHO=second bash "{backups.script.as_posix()}" --once\n'
+        'echo "${WHO:-first} ends" >&3',
+    )
+    backups.tool("pg_restore", "exit 0")
+    assert backups.run("--once").returncode == 0
+    made = [p.read_text("utf-8") for p in backups.folder.glob("prism-2*.dump")]
+    assert made and set(made) <= {"first starts\nfirst ends\n", "second starts\nsecond ends\n"}
+
+
+def test_leftovers_of_an_interrupted_backup_are_removed(backups: Backups) -> None:
+    backups.keep(".partial.killed", days=2)
+    backups.keep(".partial.running", days=0)
+    backups.database_tools(dump_ok=True, check_ok=True)
+    assert backups.run("--once").returncode == 0
+    assert ".partial.killed" not in backups.files and ".partial.running" in backups.files

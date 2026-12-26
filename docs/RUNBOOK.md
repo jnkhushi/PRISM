@@ -176,13 +176,15 @@ Check weekly: disk space (`df -h`), that yesterday's backup exists, and failed r
 Logs: `docker compose … logs --since 1h api worker`. They are JSON, and known tokens and keys are
 removed. Database errors are shortened so that they do not repeat stored values. Logs should contain
 no customer code; report it as a defect if they do. Postgres keeps its own log
-(`docker compose … logs postgres`), which can quote a rejected row: do not share it.
+(`docker compose … logs postgres`). It is set not to quote rejected rows, but a message can still
+quote a single bad value: do not share it.
 
 ## 7. Problems
 
 | Symptom | First step |
 |---|---|
 | Reviews stay QUEUED | Look at the worker's logs; check `PRISM_DOCKER_GID` |
+| "worker not started" in its log | The App's private key is missing, unreadable or not a key. Check `PRISM_GITHUB_APP_KEY_PATH`, owner uid 10002 and mode 400 |
 | Every scanner fails | `docker image ls`: is `prism-scanners:0.3.0` there? |
 | "Review incomplete" | Open the review; it names the scanner or file that failed |
 | Sign-in fails | The callback URL must match exactly; check the client secret |

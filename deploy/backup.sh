@@ -9,10 +9,14 @@ umask 077
 
 backup_once() {
   local name="prism-$(date -u +%Y%m%dT%H%M%SZ).dump"
-  trap 'rm -f /backups/.partial' EXIT
-  pg_dump --format=custom --file="/backups/.partial"
-  pg_restore --list "/backups/.partial" >/dev/null
-  mv "/backups/.partial" "/backups/${name}"
+  # Left behind when the server stopped in the middle of a backup.
+  find /backups -name '.partial*' -mmin +1440 -delete || true
+  # A file of its own, so that a backup by hand and the daily one can overlap.
+  partial="$(mktemp /backups/.partial.XXXXXX)"
+  trap 'rm -f "$partial"' EXIT
+  pg_dump --format=custom --file="$partial"
+  pg_restore --list "$partial" >/dev/null
+  mv "$partial" "/backups/${name}"
   find /backups -name 'prism-*.dump' -mmin "+$((BACKUP_KEEP_DAYS * 1440))" -delete \
     || echo "expired backups could not be deleted" >&2
   echo "backup written: ${name}"

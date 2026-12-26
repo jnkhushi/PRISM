@@ -96,7 +96,7 @@ services:
       # A database login that only sees the signed-in person's workspaces.
       PRISM_DATABASE_URL: postgresql+psycopg://prism_api:${PRISM_POSTGRES_API_PASSWORD:?}@postgres:5432/prism
       # The API must know that reviews are possible, but never gets the App's private key.
-      # True because the worker below cannot start without the key file.
+      # The worker checks the key when it starts, and stops if it cannot use it.
       PRISM_GITHUB_APP_KEY_ON_WORKER: "true"
       PRISM_API_HOST: 0.0.0.0
       # Believe the client address only when it comes from Caddy.
@@ -158,6 +158,8 @@ services:
 
   postgres:
     image: postgres:16
+    # Without this, the log quotes every row the database refuses, and a row can hold code.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     restart: unless-stopped
     environment:
       POSTGRES_DB: prism
