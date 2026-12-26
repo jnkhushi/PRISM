@@ -1,0 +1,355 @@
+# PRISM-owned Opengrep rules for Python: data from a web request reaching a dangerous call.
+# Written for PRISM; licensed under the repository's MIT licence. No rule here is copied from
+# the Semgrep registry or any other rule source.
+#
+# These follow a value inside one function. A value that passes through another function, a
+# database or a class attribute is not followed, and that is stated in the docs.
+#
+# Every rule repeats the same list of sources because Opengrep does not read YAML anchors.
+# tests/test_evaluation.py checks that the copies stay identical.
+rules:
+  - id: prism.python.path-traversal.request-data
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      A file path is built from request data. A value such as ../../etc/passwd can reach files
+      outside the intended folder.
+    metadata: {cwe: "CWE-22", category: PATH_TRAVERSAL, origin: PRISM, licence: MIT}
+    pattern-sources:
+      # Flask and Django request objects.
+      - patterns:
+          - pattern-either:
+              - pattern: request.args
+              - pattern: request.form
+              - pattern: request.values
+              - pattern: request.json
+              - pattern: request.data
+              - pattern: request.files
+              - pattern: request.cookies
+              - pattern: request.headers
+              - pattern: request.get_json(...)
+              - pattern: request.get_data(...)
+              - pattern: request.GET
+              - pattern: request.POST
+              - pattern: request.COOKIES
+              - pattern: request.META
+              - pattern: request.body
+              - pattern: request.query_params
+              - pattern: request.path_params
+      # Flask and FastAPI route parameters. Numbers and UUIDs cannot carry an attack here.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  async def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|api_route)$
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(str|bytes|Optional\[str\]|str \| None|Annotated\[str.*)$
+          - pattern: $PARAM
+    pattern-sanitizers:
+      - pattern: secure_filename(...)
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: os.path.basename(...)
+      - pattern: int(...)
+      - pattern: uuid.UUID(...)
+      - pattern: $PATH.name
+      # The code checks the result against a folder: a person wrote a guard, so do not claim.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $CHECKED = ...
+                  ...
+                  if not $CHECKED.is_relative_to(...):
+                      ...
+                  ...
+              - pattern-inside: |
+                  $CHECKED = ...
+                  ...
+                  if not $CHECKED.startswith(...):
+                      ...
+                  ...
+          - pattern: $CHECKED
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($P, ...)
+              - pattern: io.open($P, ...)
+              - pattern: flask.send_file($P, ...)
+              - pattern: fastapi.responses.FileResponse($P, ...)
+              - pattern: starlette.responses.FileResponse($P, ...)
+              - pattern: os.remove($P)
+              - pattern: os.unlink($P)
+              - pattern: shutil.rmtree($P, ...)
+              - pattern: shutil.copy($P, ...)
+              - pattern: pathlib.Path($P).read_text(...)
+              - pattern: pathlib.Path($P).read_bytes(...)
+              - pattern: pathlib.Path($P).write_text(...)
+              - pattern: pathlib.Path($P).write_bytes(...)
+          - focus-metavariable: $P
+
+  - id: prism.python.ssrf.request-data
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      The server requests an address taken from request data. An attacker can point it at
+      internal systems, such as a cloud metadata service.
+    metadata: {cwe: "CWE-918", category: SSRF, origin: PRISM, licence: MIT}
+    pattern-sources:
+      # Flask and Django request objects.
+      - patterns:
+          - pattern-either:
+              - pattern: request.args
+              - pattern: request.form
+              - pattern: request.values
+              - pattern: request.json
+              - pattern: request.data
+              - pattern: request.files
+              - pattern: request.cookies
+              - pattern: request.headers
+              - pattern: request.get_json(...)
+              - pattern: request.get_data(...)
+              - pattern: request.GET
+              - pattern: request.POST
+              - pattern: request.COOKIES
+              - pattern: request.META
+              - pattern: request.body
+              - pattern: request.query_params
+              - pattern: request.path_params
+      # Flask and FastAPI route parameters. Numbers and UUIDs cannot carry an attack here.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  async def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|api_route)$
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(str|bytes|Optional\[str\]|str \| None|Annotated\[str.*)$
+          - pattern: $PARAM
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: uuid.UUID(...)
+      # A lookup in a fixed table returns the table's value, not the caller's.
+      # Constants only: request.args["url"] is also a lookup.
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE[...]
+              - pattern: $TABLE.get(...)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^[A-Z][A-Z0-9_]*$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$CALL($URL, ...)
+              - pattern: httpx.$CALL($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: urllib.request.Request($URL, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          with httpx.Client(...) as $CLIENT:
+                              ...
+                      - pattern-inside: |
+                          async with httpx.AsyncClient(...) as $CLIENT:
+                              ...
+                      - pattern-inside: |
+                          async with aiohttp.ClientSession(...) as $CLIENT:
+                              ...
+                  - pattern: $CLIENT.$CALL($URL, ...)
+          - focus-metavariable: $URL
+
+  - id: prism.python.open-redirect.request-data
+    languages: [python]
+    severity: WARNING
+    mode: taint
+    message: >-
+      A redirect goes to an address taken from request data. A link to this site can then send
+      people to a look-alike page.
+    metadata: {cwe: "CWE-601", category: OPEN_REDIRECT, origin: PRISM, licence: MIT}
+    pattern-sources:
+      # Flask and Django request objects.
+      - patterns:
+          - pattern-either:
+              - pattern: request.args
+              - pattern: request.form
+              - pattern: request.values
+              - pattern: request.json
+              - pattern: request.data
+              - pattern: request.files
+              - pattern: request.cookies
+              - pattern: request.headers
+              - pattern: request.get_json(...)
+              - pattern: request.get_data(...)
+              - pattern: request.GET
+              - pattern: request.POST
+              - pattern: request.COOKIES
+              - pattern: request.META
+              - pattern: request.body
+              - pattern: request.query_params
+              - pattern: request.path_params
+      # Flask and FastAPI route parameters. Numbers and UUIDs cannot carry an attack here.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  async def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|api_route)$
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(str|bytes|Optional\[str\]|str \| None|Annotated\[str.*)$
+          - pattern: $PARAM
+    pattern-sanitizers:
+      - pattern: url_for(...)
+      - pattern: flask.url_for(...)
+      - pattern: django.urls.reverse(...)
+      # Guarded by Django's own check.
+      - patterns:
+          - pattern-inside: |
+              if not url_has_allowed_host_and_scheme($CHECKED, ...):
+                  ...
+              ...
+          - pattern: $CHECKED
+      - patterns:
+          - pattern-inside: |
+              if url_has_allowed_host_and_scheme($CHECKED, ...):
+                  ...
+          - pattern: $CHECKED
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: flask.redirect($URL, ...)
+              - pattern: django.shortcuts.redirect($URL, ...)
+              - pattern: django.http.HttpResponseRedirect($URL, ...)
+              - pattern: fastapi.responses.RedirectResponse($URL, ...)
+              - pattern: starlette.responses.RedirectResponse($URL, ...)
+          - focus-metavariable: $URL
+
+  - id: prism.python.template-injection.request-data
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      Request data becomes part of a template's source. Template code in it runs on the server.
+      Pass the value as a template variable instead.
+    metadata: {cwe: "CWE-1336", category: INJECTION_TEMPLATE, origin: PRISM, licence: MIT}
+    pattern-sources:
+      # Flask and Django request objects.
+      - patterns:
+          - pattern-either:
+              - pattern: request.args
+              - pattern: request.form
+              - pattern: request.values
+              - pattern: request.json
+              - pattern: request.data
+              - pattern: request.files
+              - pattern: request.cookies
+              - pattern: request.headers
+              - pattern: request.get_json(...)
+              - pattern: request.get_data(...)
+              - pattern: request.GET
+              - pattern: request.POST
+              - pattern: request.COOKIES
+              - pattern: request.META
+              - pattern: request.body
+              - pattern: request.query_params
+              - pattern: request.path_params
+      # Flask and FastAPI route parameters. Numbers and UUIDs cannot carry an attack here.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  async def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|api_route)$
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(str|bytes|Optional\[str\]|str \| None|Annotated\[str.*)$
+          - pattern: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: flask.render_template_string($SOURCE, ...)
+              - pattern: jinja2.Template($SOURCE, ...)
+              - pattern: mako.template.Template($SOURCE, ...)
+              - pattern: $ENV.from_string($SOURCE, ...)
+          - focus-metavariable: $SOURCE
+
+  - id: prism.python.code-injection.request-data
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: Request data is executed as Python code. Anyone who can call this controls the server.
+    metadata: {cwe: "CWE-94", category: INJECTION_CODE, origin: PRISM, licence: MIT}
+    pattern-sources:
+      # Flask and Django request objects.
+      - patterns:
+          - pattern-either:
+              - pattern: request.args
+              - pattern: request.form
+              - pattern: request.values
+              - pattern: request.json
+              - pattern: request.data
+              - pattern: request.files
+              - pattern: request.cookies
+              - pattern: request.headers
+              - pattern: request.get_json(...)
+              - pattern: request.get_data(...)
+              - pattern: request.GET
+              - pattern: request.POST
+              - pattern: request.COOKIES
+              - pattern: request.META
+              - pattern: request.body
+              - pattern: request.query_params
+              - pattern: request.path_params
+      # Flask and FastAPI route parameters. Numbers and UUIDs cannot carry an attack here.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+              - pattern-inside: |
+                  @$APP.$ROUTE(...)
+                  async def $HANDLER(..., $PARAM: $TYPE, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $ROUTE
+              regex: ^(route|get|post|put|patch|delete|api_route)$
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(str|bytes|Optional\[str\]|str \| None|Annotated\[str.*)$
+          - pattern: $PARAM
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: exec(...)

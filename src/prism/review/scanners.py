@@ -35,7 +35,7 @@ from prism.review.redaction import bandit_secret_values
 from prism.review.source import FIXTURES_ROOT, Snapshot
 
 TOOLS = ("bandit", "opengrep", "gitleaks")
-DEFAULT_IMAGE = "prism-scanners:0.2.0"
+DEFAULT_IMAGE = "prism-scanners:0.3.0"
 CONTAINER_SRC = "/scan/src/"
 MAX_ENVELOPE_BYTES = 16 * 1024 * 1024
 MAX_FINDINGS_PER_TOOL = 500  # the most important are kept; the rest are counted as a gap
@@ -164,6 +164,9 @@ BANDIT_CATEGORY = {
     **dict.fromkeys(("B301", "B302", "B403", "B506"), "UNSAFE_DESERIALIZATION"),
     **dict.fromkeys(("B303", "B304", "B305", "B324", "B413"), "CRYPTO_WEAKNESS"),
     **dict.fromkeys(("B105", "B106", "B107"), "SECRET_EXPOSURE"),
+    **dict.fromkeys(("B102", "B307"), "INJECTION_CODE"),
+    "B202": "PATH_TRAVERSAL",
+    **dict.fromkeys(("B323", "B501", "B502", "B503", "B504"), "INSECURE_CONFIG"),
 }
 BANDIT_SECRET_MESSAGE = "Possible hard-coded password (value removed)."  # noqa: S105
 _BANDIT_SEVERITY = {

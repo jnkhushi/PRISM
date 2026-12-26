@@ -76,6 +76,10 @@ class Settings(BaseSettings):
     pr_max_changed_files: int = Field(default=50, gt=0)
     pr_max_changed_lines: int = Field(default=3000, gt=0)
 
+    # Signs GitHub's webhooks. Optional: without it PRISM still learns about uninstalls and
+    # suspensions, but from its own hourly check instead of at once.
+    github_webhook_secret: SecretStr | None = None
+
     # GitHub sign-in (OAuth web flow with PKCE, REQUIREMENTS FR-AUTH-1).
     github_app_client_secret: SecretStr | None = None
     github_web_url: str = "https://github.com"
@@ -100,11 +104,26 @@ class Settings(BaseSettings):
     # (decision D1, for machines without Docker). Workspaces hold a read-only copy of the head
     # tree for one scan and are deleted afterwards.
     scanner_mode: Literal["docker", "recorded"] = "docker"
-    scanner_image: str = "prism-scanners:0.2.0"
+    scanner_image: str = "prism-scanners:0.3.0"
     scanner_timeout_seconds: int = Field(default=300, gt=0, le=1800)
     workspace_dir: Path = Path(tempfile.gettempdir()) / "prism-workspaces"
     worker_poll_seconds: float = Field(default=2.0, gt=0)
     job_lease_seconds: int = Field(default=600, gt=0)
+
+    # Billing. "none": plans are agreements the operator records with ``prism-admin set-plan``.
+    # "dodo": Dodo Payments hosted checkout. Test keys (dodo_test_...) use its test host and
+    # move no money. Live keys are refused until the project owner approves live billing.
+    billing_provider: Literal["none", "dodo"] = "none"
+    billing_api_key: SecretStr | None = None
+    billing_webhook_secret: SecretStr | None = None  # whsec_...
+    billing_live_approved: bool = False
+    billing_product_team: str | None = None
+    billing_product_growth: str | None = None
+    # Shown to customers, e.g. "USD 10 per month". Unset: the page says no price is set yet.
+    billing_price_team: str | None = Field(default=None, max_length=60)
+    billing_price_growth: str | None = Field(default=None, max_length=60)
+    # Where customers write for help or to report a security problem. Unset: shown as not set.
+    support_email: str | None = Field(default=None, max_length=254)
 
     # Master switch for calls to the LLM provider (REQUIREMENTS NFR-SEC-8). Off by default.
     # Phase 4's LLM client must refuse to call the API unless this is true.
@@ -122,7 +141,36 @@ class Settings(BaseSettings):
             )
         return self
 
-    @field_validator("token_encryption_key_previous", mode="before")
+    @model_validator(mode="after")
+    def _billing_is_complete_and_not_live(self) -> Settings:
+        if self.billing_provider == "none":
+            return self
+        if not (self.billing_api_key and self.billing_webhook_secret and self.billing_product_team):
+            raise ValueError(
+                "billing needs PRISM_BILLING_API_KEY, PRISM_BILLING_WEBHOOK_SECRET and "
+                "PRISM_BILLING_PRODUCT_TEAM"
+            )
+        key = self.billing_api_key.get_secret_value()
+        if not key.startswith("dodo_test_") and not self.billing_live_approved:
+            raise ValueError(
+                "PRISM_BILLING_API_KEY is not a test key, and live billing is not approved"
+            )
+        if self.billing_product_team == self.billing_product_growth:
+            raise ValueError("each plan needs its own product ID")
+        return self
+
+    @field_validator(
+        "token_encryption_key_previous",
+        "github_webhook_secret",
+        "billing_api_key",
+        "billing_webhook_secret",
+        "billing_product_team",
+        "billing_product_growth",
+        "billing_price_team",
+        "billing_price_growth",
+        "support_email",
+        mode="before",
+    )
     @classmethod
     def _blank_means_unset(cls, value: object) -> object:
         return None if value == "" else value
