@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     # repository (SECURITY_THREAT_MODEL TH-08), never from an environment variable.
     github_app_client_id: str | None = None
     github_app_private_key_file: Path | None = None
+    # In production only the worker is given the key. This tells the API, which never needs the
+    # key itself, that the worker has it and reviews can be accepted.
+    github_app_key_on_worker: bool = False
     github_api_url: str = "https://api.github.com"
     # Pinned REST API version, sent as X-GitHub-Api-Version. 2026-03-10 is the newest version
     # listed by GitHub (checked 2026-12-07); 2022-11-28 is supported until 2028-03-10.
@@ -207,8 +210,15 @@ class Settings(BaseSettings):
 
     @property
     def github_app_ready(self) -> bool:
-        """Whether the worker can read pull requests as the GitHub App."""
+        """Whether this process can act as the GitHub App. Only the worker needs to."""
         return bool(self.github_app_client_id and self.github_app_private_key_file)
+
+    @property
+    def github_reviews_possible(self) -> bool:
+        """Whether a review can be accepted: the worker will be able to read pull requests."""
+        return self.github_app_ready or bool(
+            self.github_app_client_id and self.github_app_key_on_worker
+        )
 
 
 @lru_cache

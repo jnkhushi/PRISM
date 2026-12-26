@@ -31,7 +31,7 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from psycopg import sql
-from sqlalchemy import create_engine, delete, func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from prism.api.sessions import token_cipher, token_context
@@ -40,6 +40,7 @@ from prism.billing.service import is_live, lock_workspace
 from prism.billing.usage import entitlement
 from prism.core.config import Settings, get_settings
 from prism.core.crypto import DecryptionError
+from prism.db.engine import make_engine
 from prism.db.models import (
     FEEDBACK_RATINGS,
     Audit,
@@ -473,7 +474,7 @@ def run(args: argparse.Namespace, db: Session, settings: Settings) -> Any:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = get_settings()
-    engine = create_engine(settings.database_url.get_secret_value())
+    engine = make_engine(settings.database_url.get_secret_value())
     with Session(engine) as db:
         try:
             result = run(args, db, settings)

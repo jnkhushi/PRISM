@@ -117,10 +117,11 @@ After changing any scanner version, run `tests/test_scanner_suppression.py`.
 
 ## 4. Backups
 
-The `backup` service writes one verified file a day and keeps 7 days. **They sit on the same
-server.** Copy them elsewhere, encrypted, before a customer relies on PRISM. This is not
-automated. Keep `production.env` and the App key in a password manager: without
-`PRISM_TOKEN_ENCRYPTION_KEY`, users must sign in again after a restore.
+The `backup` service writes one checked file a day and keeps 7 days. If a backup fails, it deletes
+nothing, logs `BACKUP FAILED` and tries again an hour later. **The files sit on the same server.**
+Copy them elsewhere, encrypted, before a customer relies on PRISM. This is not automated. Keep
+`production.env` and the App key in a password manager: without `PRISM_TOKEN_ENCRYPTION_KEY`,
+users must sign in again after a restore.
 
 Restore into a new database and look at the counts:
 
@@ -173,7 +174,9 @@ Check weekly: disk space (`df -h`), that yesterday's backup exists, and failed r
 `prism-admin metrics`. No alert is set up until you choose and configure a service.
 
 Logs: `docker compose … logs --since 1h api worker`. They are JSON, and known tokens and keys are
-removed. They should contain no customer code; report it as a defect if they do.
+removed. Database errors are shortened so that they do not repeat stored values. Logs should contain
+no customer code; report it as a defect if they do. Postgres keeps its own log
+(`docker compose … logs postgres`), which can quote a rejected row: do not share it.
 
 ## 7. Problems
 

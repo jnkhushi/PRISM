@@ -240,7 +240,7 @@ def _github_audit(viewer: Viewer, repository_id: uuid.UUID, number: int) -> Audi
             "This account is not active yet",
             detail="The PRISM operator activates each account before its first review.",
         )
-    if not settings.github_app_ready:
+    if not settings.github_reviews_possible:
         raise ProblemError(
             503, "github-app-not-configured", "This server cannot read pull requests yet"
         )

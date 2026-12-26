@@ -11,7 +11,7 @@ import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -27,6 +27,7 @@ from prism.api.webhooks import router as webhooks_router
 from prism.api.workspaces import router as workspaces_router
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
+from prism.db.engine import make_engine
 from prism.monitoring import queue_status
 
 
@@ -45,8 +46,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.user_limiter = RateLimiter(settings.rate_limit_user_per_minute)
     app.state.login_limiter = RateLimiter(settings.rate_limit_login_per_minute)
-    # create_engine does not connect yet; the first request that needs the database does.
-    engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
+    # This does not connect yet; the first request that needs the database does.
+    engine = make_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     app.state.session_factory = sessionmaker(engine, expire_on_commit=False)
 
     app.add_middleware(

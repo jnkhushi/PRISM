@@ -181,6 +181,24 @@ def test_real_pull_request_is_reviewed_end_to_end(team: Team, work: Callable[...
     assert "Fixture review" not in report and REPO in report
 
 
+@pytest.mark.parametrize(("key_on_worker", "status"), [(True, 202), (False, 503)])
+def test_the_api_accepts_reviews_without_holding_the_key(
+    team: Team, work: Callable[..., int], key_on_worker: bool, status: int
+) -> None:
+    """As in production, where only the worker is given the App's private key."""
+    team.client.app.state.settings = team.settings.model_copy(  # type: ignore[attr-defined]
+        update={"github_app_private_key_file": None, "github_app_key_on_worker": key_on_worker}
+    )
+    team.be(ALICE, [repo(1001, REPO)])
+    assert team.client.get("/api/about").json()["reviews_possible"] == key_on_worker
+    started = team.start()
+    assert started.status_code == status
+    assert work() == (1 if key_on_worker else 0)
+    if key_on_worker:
+        done = team.client.get(f"/api/audits/{started.json()['id']}").json()
+        assert done["status"] == "COMPLETED"
+
+
 def test_worker_token_is_limited_to_one_repository_and_read_only(
     team: Team, work: Callable[..., int], caplog: pytest.LogCaptureFixture
 ) -> None:

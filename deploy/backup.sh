@@ -9,10 +9,12 @@ umask 077
 
 backup_once() {
   local name="prism-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  trap 'rm -f /backups/.partial' EXIT
   pg_dump --format=custom --file="/backups/.partial"
   pg_restore --list "/backups/.partial" >/dev/null
   mv "/backups/.partial" "/backups/${name}"
-  find /backups -name 'prism-*.dump' -mmin "+$((BACKUP_KEEP_DAYS * 1440))" -delete
+  find /backups -name 'prism-*.dump' -mmin "+$((BACKUP_KEEP_DAYS * 1440))" -delete \
+    || echo "expired backups could not be deleted" >&2
   echo "backup written: ${name}"
 }
 
@@ -22,10 +24,15 @@ if [ "${1:-}" = "--once" ]; then
 fi
 
 while true; do
-  backup_once || echo "BACKUP FAILED; trying again in an hour" >&2
+  # In its own process, because Bash ignores "set -e" inside a function called with || or if:
+  # a failed dump would be kept as a good one, and older backups deleted.
+  if ! /bin/bash "$0" --once; then
+    echo "BACKUP FAILED; earlier backups are kept; trying again in an hour" >&2
+    sleep 3600
+    continue
+  fi
   # A fresh backup within the last 23 hours means today's is done.
   while [ -n "$(find /backups -name 'prism-*.dump' -mmin -1380 -print -quit)" ]; do
     sleep 900
   done
-  [ -e /backups/.partial ] && sleep 3600 || true
 done

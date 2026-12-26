@@ -214,7 +214,7 @@ def about(auth: AuthDep, settings: SettingsDep) -> AboutOut:
     return AboutOut(
         version=__version__,
         support_email=settings.support_email,
-        reviews_possible=settings.github_app_ready,
+        reviews_possible=settings.github_reviews_possible,
     )
 
 
