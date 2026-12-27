@@ -284,9 +284,9 @@ def test_installation_problems_are_described(run: Run, gh: FakeGitHub) -> None:
 
 
 def test_webhook_events(run: Run, gh: FakeGitHub) -> None:
-    gh.app["events"] = ["repository", "public"]
-    assert "[PASS] Webhook events: repository and public" in run()[1]
-    gh.app["events"] = ["repository", "issues"]
+    gh.app["events"] = ["repository", "public", "pull_request"]
+    assert "[PASS] Webhook events: pull_request, public and repository" in run()[1]
+    gh.app["events"] = ["repository", "issues", "pull_request"]
     output = run()[1]
     assert "not subscribed to: public" in output
     assert "does not use: issues" in output

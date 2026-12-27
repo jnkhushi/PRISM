@@ -4,6 +4,16 @@ Updated 2026-12-28. This page records what is built, what is partial, and where 
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
 
+## Automatic reviews (2026-12-28)
+
+An owner or admin can switch them on for one repository, through the API only. A `pull_request`
+webhook leaves a note; the worker asks GitHub about the pull request about two minutes after the
+last push and queues a review of that commit, within the same limits as a manual one. A newer push
+replaces an automatic review that has not begun.
+
+Tested only with generated events and a simulated GitHub. The development App receives no webhooks,
+so nothing starts by itself there.
+
 ## Milestone: teams, plans, webhooks and measurement (2026-12-15)
 
 The right-hand column says what has not been proven.

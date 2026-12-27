@@ -73,7 +73,7 @@ from prism.review.source import ReviewSource, SourceError
 
 SIGN_IN_WAIT_SECONDS = 180.0
 # The events PRISM acts on that an App has to subscribe to. GitHub sends the others unasked.
-WEBHOOK_EVENTS = frozenset({"repository", "public"})
+WEBHOOK_EVENTS = frozenset({"pull_request", "repository", "public"})
 GUIDE = "docs/GITHUB_APP_SETUP.md"
 
 OpenBrowser = Callable[[str], bool]
@@ -301,11 +301,11 @@ def check_app(settings: Settings, http: httpx.Client, out: Report) -> GitHubAppC
 
     events = set(app.events)
     if not events:
-        out.passed("Webhook events", "none; PRISM relies on its hourly check")
+        out.passed("Webhook events", "none; no automatic reviews, and an hourly check for the rest")
     elif missing := sorted(WEBHOOK_EVENTS - events):
         out.warn("Webhook events", f"not subscribed to: {', '.join(missing)}")
     else:
-        out.passed("Webhook events", "repository and public")
+        out.passed("Webhook events", "pull_request, public and repository")
     if unused := sorted(events - WEBHOOK_EVENTS):
         out.warn("Webhook events", f"PRISM does not use: {', '.join(unused)}")
 

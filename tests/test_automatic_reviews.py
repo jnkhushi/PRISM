@@ -1,0 +1,611 @@
+"""Reviews that start by themselves when a pull request changes.
+
+GitHub and the scanners are simulated; Postgres is real. Requests run as the API's limited role
+and the queueing as the worker's, as in production.
+"""
+
+# ruff: noqa: F811  (fixtures are imported, then named as arguments)
+
+import uuid
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any
+
+import httpx
+import pytest
+from github_fake import SHA_A, SHA_B, pull, repo
+from sqlalchemy import func, select, text, update
+from sqlalchemy.orm import Session
+from test_github_reviews import (  # noqa: F401  (fixtures)
+    ALICE,
+    BOB,
+    EVE,
+    HEAD,
+    REPO,
+    Team,
+    auth_settings,
+    factory,
+    key_file,
+    scanner,
+    team,
+    work,
+)
+from test_workspaces import acme, hook, make_owner, user_id, workspace_id  # noqa: F401  (fixtures)
+
+from prism.db.access import act_as_nobody, act_as_user
+from prism.db.models import (
+    Audit,
+    AuditLogEntry,
+    Installation,
+    Job,
+    PullUpdate,
+    Repository,
+    Subscription,
+    UsageRecord,
+    Workspace,
+)
+from prism.worker import automatic
+from prism.worker.maintenance import purge_expired
+
+SHA_C = "c" * 40
+Hook = Callable[..., int]
+Work = Callable[..., int]
+
+
+def changed(action: str = "opened", number: Any = 7, **extra: Any) -> dict[str, Any]:
+    return {
+        "action": action,
+        "number": number,
+        "installation": {"id": 11},
+        "repository": {"id": 1001},
+        "pull_request": {"draft": False},
+        **extra,
+    }
+
+
+def setting(team: Team, repo_id: str | None = None) -> str:
+    return f"/api/repositories/{repo_id or team.repo_id()}/automatic-reviews"
+
+
+def switch(team: Team, on: bool = True, repo_id: str | None = None) -> httpx.Response:
+    response: httpx.Response = team.call("PUT", setting(team, repo_id), json={"enabled": on})
+    return response
+
+
+@pytest.fixture
+def auto(acme: Team) -> Team:
+    """Alice, the owner, switched automatic reviews on."""
+    acme.back_to("alice")
+    assert switch(acme).json() == {"enabled": True, "skipped": []}
+    return acme
+
+
+def pass_time(db: Session) -> None:
+    """As if the short wait after a push were over."""
+    db.execute(
+        update(PullUpdate)
+        .where(PullUpdate.due_at.is_not(None))
+        .values(due_at=automatic.utcnow() - timedelta(seconds=1))
+    )
+    db.commit()
+    db.expire_all()
+
+
+def push(team: Team, sha: str, number: int = 7) -> None:
+    team.github.commits[sha] = dict(HEAD)
+    team.github.pull_details[(REPO, number)]["head"]["sha"] = sha
+
+
+def reviews(db: Session) -> list[tuple[str, str]]:
+    db.expire_all()
+    rows = db.scalars(select(Audit).order_by(Audit.id)).all()
+    return [(a.head_sha, a.status) for a in rows]
+
+
+def outcome(db: Session, number: int = 7) -> str | None:
+    db.expire_all()
+    return db.scalar(select(PullUpdate.outcome).where(PullUpdate.pr_number == number))
+
+
+# --- From the event to the report ----------------------------------------------------------------
+
+
+def test_an_opened_pull_request_is_reviewed_without_anyone_asking(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+) -> None:
+    assert hook("pull_request", changed()) == 204
+    assert work() == 0  # not yet: another push may follow
+    assert reviews(auto.db) == []
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_A, "COMPLETED")]
+    (seen,) = auto.client.get("/api/audits").json()["items"]
+    assert (seen["automatic"], seen["requested_by_me"]) == (True, False)
+    assert outcome(auto.db) == "queued"
+    assert auto.client.get(setting(auto)).json() == {"enabled": True, "skipped": []}
+    assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 1
+    assert auto.db.scalar(select(Workspace.usage_count)) == 1
+    entry = auto.db.scalars(
+        select(AuditLogEntry).where(AuditLogEntry.action == "audit.create")
+    ).one()
+    assert entry.actor_user_id is None and entry.details["automatic"] is True
+
+
+def test_the_api_needs_no_private_key_for_it(auto: Team, hook: Hook, work: Work) -> None:
+    app: Any = auto.client.app
+    app.state.settings = app.state.settings.model_copy(
+        update={"github_app_private_key_file": None, "github_app_key_on_worker": True}
+    )
+    before = len(auto.github.requests)
+    assert hook("pull_request", changed()) == 204
+    assert len(auto.github.requests) == before  # the API asked GitHub nothing
+    pass_time(auto.db)
+    assert work() == 1
+
+
+def test_the_worker_asks_with_a_read_only_token_for_one_repository(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+) -> None:
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    ended = auto.github.installation_tokens_ended
+    work()
+    minted = [r for r in auto.github.requests if r.url.path.endswith("/access_tokens")]
+    assert len(minted) == 2  # one to look, one to review
+    assert all(b'"repository_ids":[1001]' in r.content.replace(b" ", b"") for r in minted)
+    assert all(b"write" not in r.content for r in minted)
+    assert auto.github.installation_tokens_ended == ended + 2
+
+
+@pytest.mark.parametrize("action", ["opened", "synchronize", "reopened", "ready_for_review"])
+def test_the_four_events_that_count(auto: Team, hook: Hook, action: str) -> None:
+    assert hook("pull_request", changed(action)) == 204
+    assert auto.db.scalar(select(func.count()).select_from(PullUpdate)) == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        changed("closed"),
+        changed("edited"),
+        changed("labeled"),
+        changed(pull_request={"draft": True}),
+        changed(number=0),
+        changed(number=2**31),
+        changed(number="7"),
+        changed(repository={"id": 4040}),
+        changed(installation={"id": 99}),
+        {"action": "opened"},
+    ],
+)
+def test_other_events_are_ignored(auto: Team, hook: Hook, payload: dict[str, Any]) -> None:
+    assert hook("pull_request", payload) == 204
+    assert auto.db.scalar(select(func.count()).select_from(PullUpdate)) == 0
+
+
+# --- Forged, repeated and bunched events ---------------------------------------------------------
+
+
+def test_a_forged_event_starts_nothing(auto: Team, hook: Hook) -> None:
+    assert hook("pull_request", changed(), secret="wrong") == 401
+    assert auto.db.scalar(select(func.count()).select_from(PullUpdate)) == 0
+
+
+def test_a_repeated_event_starts_nothing_new(auto: Team, hook: Hook, work: Work) -> None:
+    assert hook("pull_request", changed(), delivery="d1") == 204
+    pass_time(auto.db)
+    assert work() == 1
+    assert hook("pull_request", changed(), delivery="d1") == 204
+    assert auto.db.scalar(select(PullUpdate.due_at)) is None
+
+
+def test_the_same_commit_is_not_reviewed_twice(auto: Team, hook: Hook, work: Work) -> None:
+    for _ in range(2):  # closed and reopened, for example
+        hook("pull_request", changed("reopened"))
+        pass_time(auto.db)
+        work()
+    assert reviews(auto.db) == [(SHA_A, "COMPLETED")]
+    assert outcome(auto.db) == "already-reviewed"
+    assert auto.client.get(setting(auto)).json()["skipped"] == []
+
+
+def test_a_person_who_was_faster_is_not_doubled(auto: Team, hook: Hook, work: Work) -> None:
+    hook("pull_request", changed())
+    assert auto.start().status_code == 202
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_A, "COMPLETED")]
+
+
+def test_pushes_in_a_row_become_one_review_of_the_last(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+) -> None:
+    hook("pull_request", changed())
+    push(auto, SHA_C)
+    hook("pull_request", changed("synchronize"))
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_C, "COMPLETED")]
+
+
+def test_steady_pushes_cannot_put_a_review_off_forever(auto: Team, hook: Hook) -> None:
+    hook("pull_request", changed())
+    long_ago = automatic.utcnow() - timedelta(minutes=9)
+    auto.db.execute(update(PullUpdate).values(waiting_since=long_ago))
+    auto.db.commit()
+    hook("pull_request", changed("synchronize"))
+    row = auto.db.scalars(select(PullUpdate)).one()
+    assert row.waiting_since == long_ago
+    assert row.due_at == long_ago + timedelta(minutes=10)
+
+
+def test_a_push_while_github_answers_wins(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer about the older commit is thrown away; the newer push keeps its own turn."""
+    real = automatic._ask_github
+
+    def slow(*args: Any) -> Any:
+        found = real(*args)
+        later = automatic.utcnow() + timedelta(minutes=2)
+        auto.db.execute(update(PullUpdate).values(due_at=later))
+        return found
+
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    monkeypatch.setattr(automatic, "_ask_github", slow)
+    assert work() == 0
+    assert reviews(auto.db) == []
+    assert auto.db.scalar(select(PullUpdate.due_at)) is not None
+
+
+# --- A newer commit replaces an older one that has not begun -------------------------------------
+
+
+def queue_only(team: Team, monkeypatch: pytest.MonkeyPatch, work: Work) -> None:
+    """Let the worker queue reviews without starting any."""
+    with monkeypatch.context() as patch:
+        patch.setattr("prism.worker.main.claim_job", lambda *_: None)
+        work()
+
+
+def test_a_newer_push_replaces_a_waiting_review_and_returns_its_allowance(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One review a day and one a month: the newer commit must still fit in.
+    auto.db.execute(update(Workspace).values(daily_review_limit=1, monthly_review_limit=1))
+    auto.db.commit()
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
+    push(auto, SHA_C)
+    hook("pull_request", changed("synchronize"))
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_A, "CANCELLED"), (SHA_C, "COMPLETED")]
+    assert auto.db.scalar(select(Workspace.usage_count)) == 1
+    counted = select(func.count()).select_from(UsageRecord).where(UsageRecord.credited_at.is_(None))
+    assert auto.db.scalar(counted) == 1
+
+
+def test_a_review_a_person_started_is_never_replaced(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+) -> None:
+    assert auto.start().status_code == 202
+    push(auto, SHA_C)
+    hook("pull_request", changed("synchronize"))
+    pass_time(auto.db)
+    assert work() == 2
+    assert reviews(auto.db) == [(SHA_A, "COMPLETED"), (SHA_C, "COMPLETED")]
+
+
+# --- When no review may start --------------------------------------------------------------------
+
+
+def test_it_is_off_until_someone_switches_it_on(acme: Team, hook: Hook) -> None:
+    assert acme.client.get(setting(acme)).json()["enabled"] is False
+    assert hook("pull_request", changed()) == 204
+    assert acme.db.scalar(select(func.count()).select_from(PullUpdate)) == 0
+
+
+@pytest.mark.parametrize("when", ["before the event", "while it waits"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        update(Repository).values(auto_review_workspace_id=None),
+        update(Workspace).values(status="PENDING"),
+        update(Workspace).values(status="SUSPENDED"),
+        update(Installation).values(suspended_at=func.now()),
+        update(Installation).values(removed_at=func.now()),
+    ],
+    ids=["switched off", "not activated", "workspace suspended", "app suspended", "uninstalled"],
+)
+def test_nothing_starts_where_it_must_not(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    change: Any,
+    when: str,
+) -> None:
+    if when == "while it waits":
+        hook("pull_request", changed())
+    auto.db.execute(change)
+    auto.db.commit()
+    if when == "before the event":
+        hook("pull_request", changed())
+    pass_time(auto.db)
+    before = len(auto.github.requests)
+    assert work() == 0
+    assert reviews(auto.db) == [] and len(auto.github.requests) == before
+
+
+def test_the_setting_does_not_follow_a_repository_to_another_customer(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+) -> None:
+    auto.be(EVE, [repo(2001, "evil/corp", admin=True)], install=22, account="evil")
+    make_owner(auto, "eve", "evil")
+    auto.be(EVE, [repo(1001, "evil/app", admin=True)], install=22, account="evil")
+    assert auto.client.get(setting(auto, auto.repo_id("evil/app"))).json()["enabled"] is False
+    assert hook("pull_request", changed(installation={"id": 22})) == 204
+    assert auto.db.scalar(select(func.count()).select_from(PullUpdate)) == 0
+
+
+@pytest.mark.parametrize(
+    ("detail", "reason"),
+    [
+        ({"state": "closed"}, "closed"),
+        ({"draft": True}, "draft"),
+        ({"changed_files": 301}, "too-large"),
+        ({"base": {"sha": SHA_B, "ref": "main", "repo": {"id": 5}}}, "not-readable"),
+    ],
+)
+def test_what_github_says_now_decides_and_the_reason_is_shown(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    detail: dict[str, Any],
+    reason: str,
+) -> None:
+    hook("pull_request", changed())
+    auto.github.pull_details[(REPO, 7)] |= detail
+    pass_time(auto.db)
+    assert work() == 0
+    assert reviews(auto.db) == []
+    (skipped,) = auto.client.get(setting(auto)).json()["skipped"]
+    assert (skipped["pr_number"], skipped["reason"]) == (7, reason)
+
+
+def test_a_repository_taken_away_is_not_read(auto: Team, hook: Hook, work: Work) -> None:
+    hook("pull_request", changed())
+    auto.github.overrides[f"/repos/{REPO}/pulls/7"] = httpx.Response(404)
+    pass_time(auto.db)
+    assert work() == 0
+    assert outcome(auto.db) == "not-readable"
+
+
+# --- Limits --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("limit", "reason"),
+    [({"daily_review_limit": 2}, "review-limit"), ({"monthly_review_limit": 2}, "plan-limit")],
+)
+def test_limits_hold_when_many_events_arrive_together(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    limit: dict[str, int],
+    reason: str,
+) -> None:
+    auto.db.execute(update(Workspace).values(**limit))
+    auto.db.commit()
+    detail = auto.github.pull_details[(REPO, 7)]
+    for number in range(1, 6):
+        auto.github.pull_details[(REPO, number)] = {**detail, "number": number}
+        assert hook("pull_request", changed(number=number)) == 204
+    pass_time(auto.db)
+    assert work() == 2
+    assert len(reviews(auto.db)) == 2
+    skipped = auto.client.get(setting(auto)).json()["skipped"]
+    assert [s["reason"] for s in skipped] == [reason] * 3
+
+
+def test_an_unpaid_plan_starts_nothing(auto: Team, hook: Hook, work: Work) -> None:
+    now = automatic.utcnow()
+    auto.db.add(
+        Subscription(
+            workspace_id=uuid.UUID(workspace_id(auto)),
+            provider="dodo",
+            plan="team",
+            status="PAST_DUE",
+            period_start=now - timedelta(days=20),
+            period_end=now + timedelta(days=10),
+            past_due_since=now - timedelta(days=8),
+            updated_at=now,
+        )
+    )
+    auto.db.commit()
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    assert work() == 0
+    assert outcome(auto.db) == "payment-overdue"
+
+
+# --- Several customers ---------------------------------------------------------------------------
+
+
+def test_one_customers_burst_does_not_hold_up_another(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(automatic, "MAX_PER_ROUND", 2)  # far fewer than are waiting
+    detail = auto.github.pull_details[(REPO, 7)]
+    for number in range(1, 9):
+        auto.github.pull_details[(REPO, number)] = {**detail, "number": number}
+        hook("pull_request", changed(number=number))
+    auto.be(EVE, [repo(2001, "evil/corp", admin=True)], install=22, account="evil")
+    make_owner(auto, "eve", "evil")
+    auto.github.pull_details[("evil/corp", 1)] = {**detail, "number": 1}
+    assert switch(auto, repo_id=auto.repo_id("evil/corp")).status_code == 200
+    theirs = changed(number=1, installation={"id": 22}, repository={"id": 2001})
+    hook("pull_request", theirs)  # last of all
+    pass_time(auto.db)
+    order: list[str] = []
+
+    def watch(settings: Any) -> Any:
+        running = select(Audit.repository).where(Audit.status == "RUNNING")
+        order.append(str(auto.db.scalar(running)))
+        return scanner(settings)
+
+    assert work(watch) == 9
+    assert "evil/corp" in order[:2]
+
+
+def test_customers_see_only_their_own_skipped_reviews(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+) -> None:
+    hook("pull_request", changed())
+    auto.github.pull_details[(REPO, 7)]["draft"] = True
+    pass_time(auto.db)
+    work()
+    ours = setting(auto)
+    auto.be(EVE, [repo(2001, "evil/corp", admin=True)], install=22, account="evil")
+    assert auto.client.get(ours).status_code == 404
+    assert auto.call("PUT", ours, json={"enabled": False}).status_code == 404
+    # What the database itself lets through, with no filter in the query.
+    eve, alice = (uuid.UUID(user_id(auto, login)) for login in ("eve", "alice"))
+    everything = select(func.count()).select_from(PullUpdate)
+    auto.db.execute(text("SET LOCAL ROLE prism_api"))
+    for person, count in ((eve, 0), (alice, 1)):
+        act_as_user(auto.db, person)
+        assert auto.db.scalar(everything) == count
+    act_as_nobody(auto.db)
+    assert auto.db.scalar(everything) == 0
+    auto.db.execute(text("RESET ROLE"))
+    assert auto.db.scalar(select(func.count()).select_from(PullUpdate)) == 1
+
+
+# --- Who may switch it ---------------------------------------------------------------------------
+
+
+def test_members_may_look_but_only_owners_and_admins_may_switch(acme: Team) -> None:
+    acme.back_to("bob")
+    assert acme.client.get(setting(acme)).status_code == 200
+    assert switch(acme).status_code == 403
+    assert acme.client.put(setting(acme), json={"enabled": True}).status_code == 403  # no token
+    assert acme.db.scalar(select(Repository.auto_review_workspace_id)) is None
+    acme.back_to("alice")
+    assert switch(acme).json()["enabled"] is True
+    assert switch(acme).status_code == 200  # again: nothing new to record
+    assert switch(acme, on=False).json()["enabled"] is False
+    log = acme.db.scalars(
+        select(AuditLogEntry)
+        .where(AuditLogEntry.action == "repository.automatic_reviews")
+        .order_by(AuditLogEntry.id)
+    ).all()
+    assert [e.details["status"] for e in log] == ["on", "off"]
+
+
+@pytest.mark.parametrize("body", [{}, {"enabled": "yes"}, {"enabled": None}, {"enabled": 1}])
+def test_the_setting_is_either_on_or_off(acme: Team, body: dict[str, Any]) -> None:
+    acme.back_to("alice")
+    assert acme.call("PUT", setting(acme), json=body).status_code == 422
+
+
+# --- When GitHub or PRISM has a problem ----------------------------------------------------------
+
+
+def test_an_unreachable_github_is_asked_again(auto: Team, hook: Hook, work: Work) -> None:
+    path = f"/repos/{REPO}/pulls/7"
+    hook("pull_request", changed())
+    auto.github.overrides[path] = httpx.Response(503)
+    pass_time(auto.db)
+    assert work() == 0
+    row = auto.db.scalars(select(PullUpdate)).one()
+    assert row.attempts == 1 and row.due_at is not None and row.due_at > automatic.utcnow()
+    del auto.github.overrides[path]
+    pass_time(auto.db)
+    assert work() == 1
+
+
+def test_it_gives_up_after_a_few_tries_and_says_so(auto: Team, hook: Hook, work: Work) -> None:
+    hook("pull_request", changed())
+    auto.github.overrides[f"/repos/{REPO}/pulls/7"] = httpx.Response(503)
+    for _ in range(automatic.MAX_ATTEMPTS):
+        assert outcome(auto.db) is None
+        pass_time(auto.db)
+        assert work() == 0
+    assert outcome(auto.db) == "github-error"
+
+
+def test_a_rate_limit_does_not_use_up_a_try(auto: Team, hook: Hook, work: Work) -> None:
+    hook("pull_request", changed())
+    auto.github.overrides[f"/repos/{REPO}/pulls/7"] = httpx.Response(
+        429, headers={"retry-after": "600"}
+    )
+    pass_time(auto.db)
+    assert work() == 0
+    row = auto.db.scalars(select(PullUpdate)).one()
+    assert row.attempts == 0
+    assert row.due_at is not None and row.due_at > automatic.utcnow() + timedelta(minutes=5)
+
+
+def test_an_unexpected_error_stops_neither_the_worker_nor_other_reviews(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(*_: Any) -> None:
+        raise RuntimeError("secret title")
+
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    auto.github.pull_details[(REPO, 8)] = {
+        **auto.github.pull_details[(REPO, 7)],
+        **pull(8),
+    }
+    assert auto.start(8).status_code == 202
+    monkeypatch.setattr(automatic, "_ask_github", broken)
+    assert work() == 1  # the review that was already waiting
+    assert "RuntimeError" in caplog.text and "secret title" not in caplog.text
+    row = auto.db.scalars(select(PullUpdate)).one()
+    assert row.due_at is not None  # tried again once the hold has passed
+
+
+# --- Cleaning up ---------------------------------------------------------------------------------
+
+
+def test_old_notes_are_deleted(auto: Team, hook: Hook) -> None:
+    hook("pull_request", changed())
+    now = automatic.utcnow()
+    assert purge_expired(auto.db, now)["pull_updates"] == 0
+    assert purge_expired(auto.db, now + timedelta(days=31))["pull_updates"] == 1
+
+
+def test_deleting_the_workspace_deletes_its_notes(auto: Team, hook: Hook) -> None:
+    hook("pull_request", changed())
+    path = f"/api/workspaces/{workspace_id(auto)}"
+    assert auto.call("DELETE", path, json={"confirm_login": "acme"}).status_code == 200
+    assert auto.db.scalar(select(func.count()).select_from(PullUpdate)) == 0
+    assert auto.db.scalar(select(func.count()).select_from(Job)) == 0
+    assert auto.db.scalar(select(Repository.auto_review_workspace_id)) is None

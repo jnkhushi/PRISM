@@ -55,6 +55,22 @@ class RepositoriesResponse(BaseModel):
     access_checked_at: datetime | None
 
 
+class AutomaticReviewsIn(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+class SkippedReviewOut(BaseModel):
+    pr_number: int
+    reason: str  # an outcome of prism.worker.automatic, e.g. "draft" or "plan-limit"
+    at: datetime
+
+
+class AutomaticReviewsOut(BaseModel):
+    enabled: bool
+    # Pull requests whose latest change was not reviewed, newest first.
+    skipped: list[SkippedReviewOut]
+
+
 class PullSummaryOut(BaseModel):
     number: int
     title: str
@@ -193,6 +209,7 @@ class AuditOut(BaseModel):
     merge_base_sha: str | None = None
     status: str  # QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED
     requested_by_me: bool = True
+    automatic: bool = False  # started by a pull request event, not by a person
     can_delete: bool = False
     current_stage: str | None
     is_partial: bool

@@ -66,6 +66,7 @@ from prism.review.models import ReviewResult, ScannerRun, StageEvent, Toolchain
 from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.scanners import DockerScannerRunner, RecordedScannerRunner, ScannerRunner
 from prism.review.source import ReviewSource, SourceError, load_fixture
+from prism.worker.automatic import start_due_reviews
 from prism.worker.maintenance import Housekeeping
 
 log = logging.getLogger("prism.worker")
@@ -587,11 +588,19 @@ def run_until_idle(
     """
     done = 0
     lease = lease_for(settings)
-    while stop is None or not stop.is_set():
+
+    def alive() -> bool:
         beat(factory, worker_id)
+        return stop is None or not stop.is_set()
+
+    while alive():
+        # Before each review, so that a push is noticed in a busy queue, too.
+        settled = start_due_reviews(factory, settings, http_factory, alive)
         with factory() as session:
             job_id = claim_job(session, worker_id, lease)
         if job_id is None:
+            if settled:
+                continue
             return done
         process_job(factory, job_id, settings, runner_factory, http_factory)
         done += 1

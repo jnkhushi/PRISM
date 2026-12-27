@@ -1,0 +1,369 @@
+"""Starts the reviews that nobody asked for by hand.
+
+A webhook only noted that a pull request changed (``prism.automatic``). Here the worker asks GitHub
+what it looks like now, with a read-only token for that one repository, and queues the commit
+GitHub names. The review then takes its turn and counts towards the plan like any other.
+
+Between noticing and queueing lies a call to GitHub, during which no database lock is held. A row
+is therefore taken by moving ``due_at`` ahead. If ``due_at`` is different afterwards, a newer push
+or another worker has the row, and this answer is thrown away.
+
+Locks are taken in one order: workspace, then this row. Jobs come last and are never waited for,
+because others lock a job first and need the workspace afterwards.
+"""
+
+import logging
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+import httpx
+from sqlalchemy import exists, select
+from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
+
+from prism.automatic import switched_on
+from prism.billing.usage import LimitReachedError, count_review, credit_review, take_review
+from prism.core.config import Settings
+from prism.db.models import (
+    Audit,
+    AuditLogEntry,
+    Installation,
+    Job,
+    PullUpdate,
+    Repository,
+    Workspace,
+)
+from prism.github.app_auth import (
+    GitHubAppAuthError,
+    GitHubAppCredentials,
+    end_installation_token,
+    mint_installation_token,
+)
+from prism.github.fetch import MAX_CHANGED_FILES
+from prism.github.rest import GitHubApiError, GitHubRestClient, PullDetail
+
+log = logging.getLogger("prism.worker.automatic")
+
+HOLD = timedelta(minutes=5)  # longer than the calls for one pull request can take
+RETRY_DELAY = timedelta(minutes=1)
+MAX_ATTEMPTS = 5
+GIVE_UP_AFTER = timedelta(hours=6)
+MAX_PER_ROUND = 20
+
+QUEUED = "queued"
+Key = tuple[uuid.UUID, int]  # repository and pull request number
+
+
+class _Skip(Exception):  # noqa: N818  (an answer, not an error)
+    """No review, and trying again would not change that. ``str()`` is the outcome."""
+
+
+class _Later(Exception):  # noqa: N818
+    def __init__(self, at: datetime | None = None, *, unreachable: bool = False) -> None:
+        super().__init__("later")
+        self.at = at  # set for a rate limit, which does not use up an attempt
+        self.unreachable = unreachable
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def start_due_reviews(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    http_factory: Callable[[], httpx.Client],
+    alive: Callable[[], bool] = lambda: True,
+) -> int:
+    """Handle one waiting pull request of each customer. Returns how many are settled.
+
+    One each, so that a customer with hundreds of them does not keep the others waiting.
+    ``alive`` is called before each one and says whether to go on.
+    """
+    if not settings.github_app_ready:
+        return 0
+    with factory() as session:
+        keys = _due(session, utcnow())
+    settled = 0
+    for key in keys:
+        if not alive():
+            break
+        try:
+            settled += _handle(factory, settings, http_factory, key)
+        except _Later:
+            break  # GitHub does not answer at all; each of the others would wait for it too
+        except OperationalError:
+            raise  # the database is away, which the worker's main loop handles
+        except Exception as exc:
+            # Must not stop anyone's reviews. The row is due again once its hold has passed. Only
+            # the kind of error is logged, since a message could quote the pull request.
+            log.error("a changed pull request could not be handled: %s", type(exc).__name__)
+    return settled
+
+
+def _due(session: Session, now: datetime) -> list[Key]:
+    first = (
+        select(PullUpdate.repository_id, PullUpdate.pr_number, PullUpdate.due_at)
+        .where(PullUpdate.due_at <= now)
+        .ext(distinct_on(PullUpdate.workspace_id))
+        .order_by(PullUpdate.workspace_id, PullUpdate.due_at)
+        .subquery()
+    )
+    rows = session.execute(
+        select(first.c.repository_id, first.c.pr_number)
+        .order_by(first.c.due_at)
+        .limit(MAX_PER_ROUND)
+    )
+    return [(repository_id, number) for repository_id, number in rows]
+
+
+def _handle(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    http_factory: Callable[[], httpx.Client],
+    key: Key,
+) -> bool:
+    """True once this pull request needs nothing more, False if it is tried again later."""
+    with factory() as session:
+        update = session.scalars(
+            select(PullUpdate)
+            .where(
+                PullUpdate.repository_id == key[0],
+                PullUpdate.pr_number == key[1],
+                PullUpdate.due_at <= utcnow(),
+            )
+            .with_for_update(skip_locked=True)
+        ).first()
+        if update is None:
+            return False  # another worker has it, or a new push moved it
+        target = _target(session, key[0])
+        if target is None:
+            _settle(update, "switched-off")
+            session.commit()
+            return True
+        if update.attempts >= MAX_ATTEMPTS:  # the worker stopped every time
+            _settle(update, "github-error")
+            session.commit()
+            return True
+        update.attempts += 1
+        held = update.due_at = utcnow() + HOLD
+        session.commit()
+    problem: _Later | None = None
+    skip: str | None = None
+    pull: PullDetail | None = None
+    try:
+        with http_factory() as http:
+            pull = _ask_github(settings, http, target, key[1])
+    except _Skip as exc:
+        skip = str(exc)
+    except _Later as exc:
+        problem = exc
+    with factory() as session:
+        workspace = _lock_workspace(session, key[0]) if pull is not None else None
+        update = session.scalars(
+            select(PullUpdate)
+            .where(
+                PullUpdate.repository_id == key[0],
+                PullUpdate.pr_number == key[1],
+                PullUpdate.due_at == held,
+            )
+            .with_for_update()
+        ).first()
+        if update is None:
+            return False
+        if problem is not None:
+            done = _try_again(update, problem)
+            session.commit()
+            if problem.unreachable:
+                raise problem
+            return done
+        if pull is not None:
+            skip = _queue(session, workspace, key[0], pull) if workspace else "switched-off"
+        _settle(update, skip or "github-error")
+        session.commit()
+        log.info("automatic review of a pull request: %s", update.outcome)
+        return True
+
+
+def _settle(update: PullUpdate, outcome: str) -> None:
+    update.due_at = None
+    update.attempts = 0
+    update.outcome = outcome
+    update.updated_at = utcnow()
+
+
+def _try_again(update: PullUpdate, problem: _Later) -> bool:
+    now = utcnow()
+    if problem.at is not None:
+        update.attempts -= 1
+    if update.attempts >= MAX_ATTEMPTS or now - update.waiting_since > GIVE_UP_AFTER:
+        _settle(update, "github-error")
+        return True
+    # At least a moment ahead, whatever GitHub's clock says.
+    update.due_at = max(problem.at or now + RETRY_DELAY * update.attempts, now + RETRY_DELAY)
+    return False
+
+
+class _Target:
+    def __init__(self, repo: Repository, installation: Installation) -> None:
+        self.full_name = repo.full_name
+        self.github_repo_id = repo.github_repo_id
+        self.github_installation_id = installation.github_installation_id
+
+
+def _target(session: Session, repository_id: uuid.UUID) -> _Target | None:
+    """What to read at GitHub, or None when automatic reviews may not start there any more."""
+    row = session.execute(
+        select(Repository, Installation)
+        .join(Installation, Installation.id == Repository.installation_id)
+        .join(Workspace, Workspace.id == Installation.workspace_id)
+        .where(Repository.id == repository_id, switched_on())
+    ).first()
+    return _Target(*row) if row else None
+
+
+def _ask_github(settings: Settings, http: httpx.Client, target: _Target, number: int) -> PullDetail:
+    try:
+        token = mint_installation_token(
+            http,
+            GitHubAppCredentials.from_settings(settings),
+            target.github_installation_id,
+            [target.github_repo_id],
+            api_url=settings.github_api_url,
+            api_version=settings.github_api_version,
+        )
+        try:
+            pull = GitHubRestClient(
+                http,
+                api_url=settings.github_api_url,
+                api_version=settings.github_api_version,
+                token=token.token,
+            ).get_pull(target.full_name, number)
+        finally:
+            end_installation_token(
+                http,
+                token,
+                api_url=settings.github_api_url,
+                api_version=settings.github_api_version,
+            )
+    except (GitHubApiError, GitHubAppAuthError) as exc:
+        if exc.code == "rate_limited":
+            raise _Later(exc.retry_at or utcnow() + RETRY_DELAY) from None
+        if exc.code in ("unreachable", "server"):
+            raise _Later(unreachable=True) from None
+        log.warning("a changed pull request could not be read: %s", exc)
+        if exc.code in ("refused", "forbidden", "not_found"):
+            raise _Skip("not-readable") from None
+        raise _Later from None  # for example a wrong key, which the operator can put right
+    if pull.base_repo_id not in (None, target.github_repo_id):
+        raise _Skip("not-readable")  # another repository took over the name
+    if pull.state != "open":
+        raise _Skip("closed")
+    if pull.draft:
+        raise _Skip("draft")
+    if pull.changed_files > MAX_CHANGED_FILES:
+        raise _Skip("too-large")
+    return pull
+
+
+def _lock_workspace(session: Session, repository_id: uuid.UUID) -> Workspace | None:
+    return session.scalars(
+        select(Workspace)
+        .join(Installation, Installation.workspace_id == Workspace.id)
+        .join(Repository, Repository.installation_id == Installation.id)
+        .where(Repository.id == repository_id)
+        .with_for_update(of=Workspace)
+    ).first()
+
+
+def _queue(
+    session: Session, workspace: Workspace, repository_id: uuid.UUID, pull: PullDetail
+) -> str:
+    """Queue a review of exactly this commit. ``workspace`` is locked. Returns the outcome."""
+    target = _target(session, repository_id)  # asked again: GitHub's answer took a moment
+    if target is None:
+        return "switched-off"
+    now = utcnow()
+    replaced_today = _cancel_outdated(session, repository_id, pull, now)
+    if workspace.usage_day == now.date():
+        # The newer commit takes the place of the older one, also in the daily limit.
+        workspace.usage_count = max(0, workspace.usage_count - replaced_today)
+    if session.scalar(
+        select(
+            exists().where(
+                Audit.repository_id == repository_id,
+                Audit.workspace_id == workspace.id,
+                Audit.pr_number == pull.number,
+                Audit.head_sha == pull.head_sha,
+                Audit.status.not_in(("FAILED", "CANCELLED")),
+            )
+        )
+    ):
+        return "already-reviewed"
+    try:
+        take_review(session, workspace, now)
+    except LimitReachedError as exc:
+        return exc.code
+    audit = Audit(
+        workspace_id=workspace.id,
+        repository_id=repository_id,
+        source="GITHUB",
+        automatic=True,
+        repository=target.full_name,
+        pr_number=pull.number,
+        pr_title=pull.title,
+        base_sha=pull.base_sha,
+        head_sha=pull.head_sha,
+        status="QUEUED",
+    )
+    session.add(audit)
+    session.flush()
+    count_review(session, workspace.id, audit.id, now)
+    session.add(Job(audit_id=audit.id, workspace_id=workspace.id))
+    session.add(
+        AuditLogEntry(
+            action="audit.create",
+            outcome="success",
+            workspace_id=workspace.id,
+            details={
+                "audit_id": str(audit.id),
+                "repository": target.full_name,
+                "pr": str(pull.number),
+                "automatic": True,
+            },
+        )
+    )
+    return QUEUED
+
+
+def _cancel_outdated(
+    session: Session, repository_id: uuid.UUID, pull: PullDetail, now: datetime
+) -> int:
+    """Drop automatic reviews of older commits that no worker has begun. A person's stay.
+
+    One that someone is claiming or cancelling at this moment is left to them.
+
+    Returns how many of them were counted today.
+    """
+    rows = session.execute(
+        select(Job, Audit)
+        .join(Audit, Audit.id == Job.audit_id)
+        .where(
+            Audit.repository_id == repository_id,
+            Audit.pr_number == pull.number,
+            Audit.automatic,
+            Audit.head_sha != pull.head_sha,
+            Job.state == "READY",
+            Job.attempts == 0,
+        )
+        .with_for_update(of=Job, skip_locked=True)
+    ).all()
+    for job, audit in rows:
+        job.state = "DONE"
+        audit.status = "CANCELLED"
+        audit.failure_reason = "a newer push replaced this commit before its review began"
+        audit.finished_at = now
+        credit_review(session, audit.id, now)
+    return sum(audit.created_at.astimezone(UTC).date() == now.date() for _, audit in rows)

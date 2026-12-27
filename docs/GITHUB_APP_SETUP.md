@@ -13,6 +13,7 @@ connection step by step. GitHub's rules below were checked against docs.github.c
 | Listing installations, repositories and open pull requests | Yes | **Partly, once**: as the App. Listing them for a signed-in person is unproven |
 | Fetching a pull request's changed files by Git object ID | Yes | **Twice**: a public Flask pull request without an App, and one small Python file in a private repository through the development App |
 | Webhooks (uninstall, removed repositories, authorization revoked) | Yes | No |
+| Automatic reviews (`pull_request` webhook, then the worker asks GitHub) | Yes | No |
 | Sessions, access checks, reviews, reports | Yes, stored in Postgres | No |
 
 Every "Yes" is covered by tests against a simulated GitHub (`tests/github_fake.py`). The simulation
@@ -39,7 +40,7 @@ GitHub → profile picture → **Settings** → **Developer settings** → **Git
 | Request user authorization (OAuth) during installation | Off | PRISM signs people in separately |
 | Enable Device Flow | Off | Not used |
 | Setup URL, Redirect on update | Empty | Not used |
-| Webhook → Active | **Off** | GitHub cannot reach this computer. PRISM notices uninstalls through its hourly check instead |
+| Webhook → Active | **Off** | GitHub cannot reach this computer. PRISM notices uninstalls through its hourly check instead. Automatic reviews need the webhook |
 | Repository permissions | **Contents: Read-only**, **Metadata: Read-only**, **Pull requests: Read-only** | Select all three by hand: GitHub gives an App no permissions by default. Leave everything else at "No access" |
 | Organization and account permissions | No access | Not used |
 | Where can this GitHub App be installed? | **Only on this account** | Nobody else can install a development App |

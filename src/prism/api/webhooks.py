@@ -5,8 +5,9 @@ Both follow the same rules:
 - the signature is checked over the exact bytes received, before anything is parsed;
 - a delivery that was already handled does nothing. The note that it was handled is saved
   together with its effect, so a crash in between means it is simply handled again;
-- the content is only a hint. GitHub webhooks can take access away but never give it, and a
-  payment webhook makes PRISM ask the provider for the current state. So a late, repeated or
+- the content is only a hint. GitHub webhooks can take access away but never give it, a changed
+  pull request makes the worker ask GitHub about it, and a payment webhook makes PRISM ask the
+  provider for the current state. So a late, repeated or
   reordered delivery cannot leave anything wrong behind.
 
 Webhook bodies are never stored or logged: GitHub's hold repository names and people.
@@ -28,6 +29,7 @@ from prism.api.billing import BillingDep
 from prism.api.deps import DbDep, SettingsDep
 from prism.api.problems import ProblemError
 from prism.api.sessions import record_audit, utcnow
+from prism.automatic import PULL_ACTIONS, note_pull_update
 from prism.billing.provider import BadSignatureError, BillingError
 from prism.billing.service import sync
 from prism.db.access import act_as_system
@@ -110,6 +112,12 @@ def _number(payload: dict[str, Any], *path: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+def _is_draft(payload: dict[str, Any]) -> bool:
+    """Saves asking GitHub about most drafts. The worker looks again."""
+    pull = payload.get("pull_request")
+    return isinstance(pull, dict) and pull.get("draft") is True
+
+
 def _handle_github(db: Session, event: str, payload: dict[str, Any]) -> None:
     now = utcnow()
     action = payload.get("action")
@@ -128,6 +136,10 @@ def _handle_github(db: Session, event: str, payload: dict[str, Any]) -> None:
             recheck_installation(db, installation)
     elif event == "installation_repositories" and installation is not None:
         recheck_installation(db, installation)
+    elif event == "pull_request" and installation is not None and action in PULL_ACTIONS:
+        repo, number = _number(payload, "repository", "id"), _number(payload, "number")
+        if repo is not None and number is not None and not _is_draft(payload):
+            note_pull_update(db, installation, repo, number, now)
     elif event in ("repository", "public"):
         # Renamed, transferred, made private, deleted: whoever had access is asked about again.
         repo = _number(payload, "repository", "id")

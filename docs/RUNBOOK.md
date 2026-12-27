@@ -31,12 +31,13 @@ Needs accounts that do not exist yet: a server, a domain name and a GitHub App.
    | Callback URL | `https://<domain>/api/auth/github/callback` |
    | Expire user authorization tokens | On |
    | Webhook | On. URL `https://<domain>/api/webhooks/github`, and a secret that you also set as `PRISM_GITHUB_WEBHOOK_SECRET` |
-   | Webhook events | Repository, Public. GitHub always sends installation and authorization events |
+   | Webhook events | Repository, Public, Pull request. GitHub always sends installation and authorization events |
    | Repository permissions | Contents: read. Pull requests: read. Metadata: read. Nothing else. |
    | Where it can be installed | Only your account for testing; any account for a customer |
 
    Webhooks are optional. Without them PRISM notices an uninstall within the hour instead of at
-   once. A webhook can only take access away, never give it.
+   once, and there are no automatic reviews. A webhook can take access away and can ask for a
+   review where an owner or admin switched automatic reviews on. It never gives access.
 
    Create a client secret and a private key. Never send either by message or commit them.
 5. **Folders and key.** User 10002 is the account PRISM runs as inside its containers.

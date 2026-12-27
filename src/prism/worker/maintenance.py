@@ -35,6 +35,7 @@ from prism.db.models import (
     AuditLogEntry,
     Installation,
     OAuthLoginState,
+    PullUpdate,
     RepoAccess,
     UsageRecord,
     UserSession,
@@ -53,6 +54,7 @@ AUDIT_LOG_RETENTION = timedelta(days=365)
 STALE_ACCESS = timedelta(days=30)
 AFTER_UNINSTALL = timedelta(days=30)
 USAGE_RETENTION = timedelta(days=400)
+PULL_UPDATE_RETENTION = timedelta(days=30)
 WEBHOOK_RETENTION = timedelta(days=30)  # longer than anyone retries a delivery
 
 MAINTENANCE_INTERVAL = timedelta(hours=1)
@@ -98,6 +100,9 @@ def _expired(now: datetime) -> dict[str, Delete]:
         "usage": delete(UsageRecord).where(UsageRecord.at < now - USAGE_RETENTION),
         "webhook_deliveries": delete(WebhookDelivery).where(
             WebhookDelivery.received_at < now - WEBHOOK_RETENTION
+        ),
+        "pull_updates": delete(PullUpdate).where(
+            PullUpdate.updated_at < now - PULL_UPDATE_RETENTION
         ),
         "heartbeats": delete(WorkerHeartbeat).where(
             WorkerHeartbeat.last_seen_at < now - timedelta(days=1)

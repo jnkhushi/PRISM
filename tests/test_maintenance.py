@@ -36,6 +36,7 @@ KINDS = {
     "audit_log",
     "installations",
     "usage_records",
+    "pull_updates",
     "webhook_deliveries",
     "worker_heartbeats",
 }

@@ -19,6 +19,7 @@ from prism import __version__
 from prism.api.account import router as account_router
 from prism.api.audits import router as audits_router
 from prism.api.auth import router as auth_router
+from prism.api.automatic import router as automatic_router
 from prism.api.billing import router as billing_router
 from prism.api.problems import install_problem_handler, with_request_id
 from prism.api.ratelimit import RateLimiter
@@ -60,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_problem_handler(app)
     app.include_router(auth_router)
     app.include_router(repos_router)
+    app.include_router(automatic_router)
     app.include_router(audits_router)
     app.include_router(account_router)
     app.include_router(workspaces_router)

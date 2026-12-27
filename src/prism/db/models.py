@@ -179,6 +179,11 @@ class Repository(Base):
         ForeignKey("users.id", ondelete="SET NULL")
     )
     llm_provider_acknowledged: Mapped[str | None] = mapped_column(Text)
+    # Which customer switched automatic reviews on. It counts only while the repository belongs to
+    # that customer: a transferred repository must not start using the next owner's plan.
+    auto_review_workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = _created_at()
 
     installation: Mapped[Installation] = relationship(back_populates="repositories")
@@ -342,6 +347,11 @@ class Audit(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED")
     current_stage: Mapped[str | None] = mapped_column(String(24))
     is_partial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Started by a pull request event, not by a person. ``requested_by`` alone cannot say this: it
+    # is also empty after someone deletes their account.
+    automatic: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     failure_reason: Mapped[str | None] = mapped_column(Text)
     scanner_mode: Mapped[str | None] = mapped_column(String(16))
     toolchain: Mapped[dict[str, Any]] = mapped_column(
@@ -373,6 +383,37 @@ class Job(Base):
     lease_owner: Mapped[str | None] = mapped_column(String(64))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
+
+
+class PullUpdate(Base):
+    """A pull request that changed, for the worker to look at. One row per pull request.
+
+    ``due_at`` is set while it waits and empty once it was handled; ``outcome`` then says what
+    happened. The event itself is not kept.
+    """
+
+    __tablename__ = "pull_updates"
+    __table_args__ = (
+        Index("ix_pull_updates_due_at", "due_at", postgresql_where=text("due_at IS NOT NULL")),
+    )
+
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), primary_key=True
+    )
+    pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # The first event of this wait, so that steady pushes cannot put a review off forever.
+    waiting_since: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
 
 
 class AuditEvent(Base):

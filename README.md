@@ -83,6 +83,7 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | Review API (`/api/audits/...`) | Reviews of GitHub pull requests, readable only by people who can currently open the repository. Fixture reviews are readable only by the requester. Others get 404. CSRF on every change. Tested against a simulated GitHub. |
 | Workspaces and data control | One workspace per GitHub account, with owners, admins and members; daily limits, cancel, delete, export, disconnect, retention set per workspace |
 | GitHub webhooks | Signed, safe to repeat or reorder, with an hourly check as backup. Tested with generated deliveries, not real ones |
+| Automatic reviews | Off by default, per repository, through the API only: no switch on the pages yet. Reviews a pull request about two minutes after its last push, within the same limits. Never tried on real GitHub |
 | Plans and billing | Monthly review limits, invoices recorded by hand, and online payment through a provider in **test mode only**. No payment account exists: [BILLING.md](docs/BILLING.md) |
 | Database access | The API and worker sign in with limited rights, and row-level security keeps customers apart |
 | Operations | `prism-admin`, production containers in [`deploy/`](deploy), backup and restore, [runbook](docs/RUNBOOK.md). Rehearsed locally, not on a server. |

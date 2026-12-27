@@ -53,7 +53,9 @@ erDiagram
 
 **installations** — `id`, `github_installation_id` (unique), `account_login`, `account_type` (User/Organization), `permissions` (jsonb snapshot), `suspended_at`, `created_at`.
 
-**repositories** — `id`, `installation_id`, `github_repo_id` (unique), `full_name`, `private` (bool), `default_branch`, `llm_opt_in_at`, `llm_opt_in_by` (user), `llm_provider_acknowledged` (text), `created_at`.
+**repositories** — `id`, `installation_id`, `github_repo_id` (unique), `full_name`, `private` (bool), `default_branch`, `llm_opt_in_at`, `llm_opt_in_by` (user), `llm_provider_acknowledged` (text), `auto_review_workspace_id` (the workspace that switched automatic reviews on; they are off for any other), `created_at`.
+
+**pull_updates** — (`repository_id`, `pr_number`) PK, `workspace_id`, `waiting_since`, `due_at` (null once handled), `attempts`, `outcome`, `updated_at`. A changed pull request the worker should look at. The event's content is not stored. Deleted after 30 days. `audits.automatic` marks the reviews that came from here.
 
 **repo_access** — `(user_id, repository_id)` PK, `permission` (read/triage/write/maintain/admin from GitHub), `checked_at`. TTL 10 min enforced in code.
 
