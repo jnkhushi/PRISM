@@ -23,7 +23,7 @@ The right-hand column says what has not been proven.
 
 Work log with evidence: [EXECUTION_LOG.md](EXECUTION_LOG.md). On 2026-12-27 a
 development GitHub App was registered and installed on the maintainer's account, and one check read a
-small pull request in a private test repository. That result was recorded by hand, not by CI. **User
+small pull request in a private test repository. That check was run by hand, not by CI. **User
 sign-in, webhooks and complete reviews are unproven on real GitHub, and there is no production App.**
 
 | Area | Built | Proven by |

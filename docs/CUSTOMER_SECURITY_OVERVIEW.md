@@ -19,8 +19,8 @@ holds no security certification and has had no outside security audit.
    repository.
 2. It downloads only the files the pull request changes, before and after the change.
 3. Scanners read a temporary copy in a container with no network access.
-4. The copy is deleted when the scan ends. While the worker runs, a check every few
-   minutes removes copies left by a crash once they are older than a scan can last.
+4. The copy is deleted when the scan ends. Between reviews, the worker regularly
+   looks for copies left by a crash and removes those older than a scan can last.
 
 ## What is stored
 

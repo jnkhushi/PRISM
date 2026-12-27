@@ -82,7 +82,7 @@ Each stage proves more, and only the last two need a database.
 | Stage | Proves | Needs | State |
 |---|---|---|---|
 | 1. Tests without Docker or Postgres | The GitHub client, sign-in rules, key formats, the screens | Nothing shared | **Available** |
-| 2. `prism-github-check` | The real App: its key, permissions, installation, the private repository, the pull request, fetching its files; optionally a real sign-in | The App and `.env` values. No Docker, no database | **Built**, tested against the simulation. **Run once** against real GitHub on 2026-12-27, without `--sign-in`; no step failed. Recorded by hand, not by CI |
+| 2. `prism-github-check` | The real App: its key, permissions, installation, the private repository, the pull request, fetching its files; optionally a real sign-in | The App and `.env` values. No Docker, no database | **Built**, tested against the simulation. **Run once** against real GitHub on 2026-12-27, by hand and not by CI, without `--sign-in`; no step failed |
 | 3. Full local run | Sign-in, sessions, access checks, a stored review with real scanners | A Postgres database and Docker for PRISM alone | Waiting for permission to use a database and Docker |
 | 4. Production | Webhooks, HTTPS, the production App | A server and a domain | Not started |
 
