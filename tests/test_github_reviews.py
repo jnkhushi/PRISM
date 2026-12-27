@@ -30,7 +30,7 @@ from github_fake import (
 )
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
-from test_review_engine import FakeRunner, _bandit, all_ok, bandit_issue
+from test_review_engine import FakeRunner, _bandit, all_ok, bandit_issue, raw
 
 from prism.api.sessions import SESSION_COOKIE
 from prism.core.config import Settings
@@ -50,7 +50,8 @@ from prism.db.models import (
     WorkerHeartbeat,
     Workspace,
 )
-from prism.review.scanners import RecordedScannerRunner
+from prism.monitoring import queue_status
+from prism.review.scanners import TOOLS, RecordedScannerRunner
 from prism.worker.main import claim_job, process_job, run_until_idle
 from prism.worker.maintenance import purge_expired, remove_abandoned_workspaces, run_maintenance
 
@@ -711,6 +712,33 @@ def test_one_refused_deletion_does_not_stop_retention(
     entry = db.scalars(select(AuditLogEntry).where(AuditLogEntry.action == "retention.purge")).one()
     assert entry.details == {"reviews": 1}
     assert "deleting old login_states" in caplog.text
+
+
+def test_health_follows_the_scanners_of_the_latest_review(
+    team: Team, db: Session, settings: Settings, work: Callable[..., int]
+) -> None:
+    """The outcomes are written by the real worker, from what a scanner container returns."""
+
+    def health() -> str:
+        return queue_status(db, settings, datetime.now(UTC))
+
+    def broken(tools: tuple[str, ...]) -> Callable[[Settings], FakeRunner]:
+        bad = {t: raw(t, "", exit_code=2, stderr=f"MARKER in {REPO}/app.py") for t in tools}
+        return lambda _: FakeRunner([bad.get(r.tool, r) for r in all_ok()])
+
+    _prepare(team)
+    assert work(broken(TOOLS)) == 1
+    assert health() == "ok"  # it is tried once more before anyone is alarmed
+    db.execute(update(Job).values(not_before=None))
+    db.commit()
+    assert work(broken(TOOLS)) == 1
+    assert db.scalars(select(Audit.status)).all() == ["FAILED"]
+    assert health() == "scanners-failing"  # and nothing about the repository or the error
+
+    assert team.start().status_code == 202
+    assert health() == "scanners-failing"  # a review that only waits proves nothing yet
+    assert work(broken(TOOLS[1:])) == 1  # one of three works, and it finds nothing
+    assert health() == "ok"
 
 
 def test_source_left_by_a_killed_worker_is_removed(tmp_path: Path) -> None:
