@@ -14,6 +14,7 @@ import stat
 import threading
 import time
 import traceback
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -286,6 +287,9 @@ def repeat_missed_events(
     GitHub does not do that by itself. Without it, a pull request that changed while the API was
     down would get no automatic review. Asks GitHub nothing while no repository has them switched
     on. An event that did arrive after all is recognised by its GUID and handled once.
+
+    When there are too many for one hour, those tried least often go first, so events that fail
+    every time cannot keep the others waiting.
     """
     if not settings.github_app_ready:
         return 0
@@ -320,8 +324,14 @@ def repeat_missed_events(
         and a.action in PULL_ACTIONS
         and a.repository_id in wanted
     }
+    tries = Counter(a.guid for a in attempts)
+    order = list(missed)
+    # GitHub does not count a try that it refused. A different start each hour lets others pass it.
+    start = int(utcnow().timestamp() // 3600) * MISSED_EVENTS_REPEATED
+    turn = {guid: (place - start) % len(order) for place, guid in enumerate(order)}
+    chosen = set(sorted(order, key=lambda g: (tries[g], turn[g]))[:MISSED_EVENTS_REPEATED])
     repeated = 0
-    for attempt_id in list(missed.values())[:MISSED_EVENTS_REPEATED]:
+    for attempt_id in [missed[guid] for guid in order if guid in chosen]:
         if stop is not None and stop.is_set():
             break
         try:

@@ -8,7 +8,7 @@ and the queueing as the worker's, as in production.
 
 import uuid
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -35,6 +35,7 @@ from test_github_reviews import (  # noqa: F401  (fixtures)
 from test_queue_fairness import Committed, committed  # noqa: F401
 from test_workspaces import acme, hook, make_owner, user_id, workspace_id  # noqa: F401  (fixtures)
 
+from prism.automatic import note_pull_update
 from prism.db.access import act_as_nobody, act_as_user
 from prism.db.models import (
     Audit,
@@ -51,6 +52,7 @@ from prism.worker import automatic
 from prism.worker.maintenance import purge_expired, repeat_missed_events
 
 SHA_C = "c" * 40
+TOKEN = "/app/installations/11/access_tokens"
 Hook = Callable[..., int]
 Work = Callable[..., int]
 
@@ -370,6 +372,64 @@ def test_replacing_a_review_that_is_being_deleted_is_no_deadlock(committed: Comm
     assert queue.db.scalar(select(func.count()).select_from(Job)) == 0
 
 
+def cancel(team: Team) -> None:
+    (seen,) = team.client.get("/api/audits").json()["items"]
+    assert team.call("POST", f"/api/audits/{seen['id']}/cancel").status_code == 200
+
+
+def test_a_cancelled_review_is_not_started_again_by_an_event(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook("pull_request", changed(), delivery="d1")
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    cancel(auto)
+    # The same event again, one that was missed and now arrives, and a reopened pull request.
+    for action, delivery in (("opened", "d1"), ("synchronize", "d2"), ("reopened", "d3")):
+        assert hook("pull_request", changed(action), delivery=delivery) == 204
+        pass_time(auto.db)
+        assert work() == 0
+    assert reviews(auto.db) == [(SHA_A, "CANCELLED")]
+    assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 1
+    assert auto.db.scalar(select(UsageRecord.credited_at)) is not None  # nothing to pay
+    assert auto.client.get(setting(auto)).json()["skipped"] == []
+    # A new commit is a new question.
+    push(auto, SHA_C)
+    hook("pull_request", changed("synchronize"), delivery="d4")
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_A, "CANCELLED"), (SHA_C, "COMPLETED")]
+    counted = select(func.count()).select_from(UsageRecord).where(UsageRecord.credited_at.is_(None))
+    assert auto.db.scalar(counted) == 1
+
+
+def test_a_person_may_start_a_cancelled_review_again(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    cancel(auto)
+    assert auto.start().status_code == 202
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_A, "CANCELLED"), (SHA_A, "COMPLETED")]
+
+
+def test_a_commit_prism_itself_replaced_is_reviewed_when_it_comes_back(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push that is taken back by force. Nobody decided against the first commit."""
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    for sha in (SHA_C, SHA_A):
+        push(auto, sha)
+        hook("pull_request", changed("synchronize"))
+        pass_time(auto.db)
+        queue_only(auto, monkeypatch, work)
+    assert reviews(auto.db) == [(SHA_A, "CANCELLED"), (SHA_C, "CANCELLED"), (SHA_A, "QUEUED")]
+
+
 def test_a_review_a_person_started_is_never_replaced(
     auto: Team,
     hook: Hook,
@@ -611,7 +671,7 @@ def test_an_unreachable_github_is_asked_again(auto: Team, hook: Hook, work: Work
     pass_time(auto.db)
     assert work() == 0
     row = auto.db.scalars(select(PullUpdate)).one()
-    assert row.attempts == 1 and row.due_at is not None and row.due_at > automatic.utcnow()
+    assert row.attempts == 0 and row.due_at is not None and row.due_at > automatic.utcnow()
     del auto.github.overrides[path]
     pass_time(auto.db)
     assert work() == 1
@@ -619,12 +679,132 @@ def test_an_unreachable_github_is_asked_again(auto: Team, hook: Hook, work: Work
 
 def test_it_gives_up_after_a_few_tries_and_says_so(auto: Team, hook: Hook, work: Work) -> None:
     hook("pull_request", changed())
-    auto.github.overrides[f"/repos/{REPO}/pulls/7"] = httpx.Response(503)
+    # An answer, but one that asking again does not change: PRISM's key is not accepted.
+    auto.github.overrides[TOKEN] = httpx.Response(401)
     for _ in range(automatic.MAX_ATTEMPTS):
         assert outcome(auto.db) is None
         pass_time(auto.db)
         assert work() == 0
     assert outcome(auto.db) == "github-error"
+    (skipped,) = auto.client.get(setting(auto)).json()["skipped"]
+    assert (skipped["pr_number"], skipped["reason"]) == (7, "github-error")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime.now(UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(automatic, "utcnow", clock)
+    return clock
+
+
+def tries(team: Team) -> int:
+    return sum(r.url.path == TOKEN for r in team.github.requests)
+
+
+def let_pass(team: Team, clock: Clock, work: Work, time: timedelta, step: timedelta) -> int:
+    """The worker looks every ``step``. Returns how many reviews it did."""
+    done, end = 0, clock.now + time
+    while clock.now < end:
+        clock.now += step
+        done += work()
+    team.db.expire_all()
+    return done
+
+
+@pytest.mark.parametrize("hours", [0.5, 7, 48])
+def test_an_outage_loses_no_review(
+    auto: Team, hook: Hook, work: Work, clock: Clock, hours: float
+) -> None:
+    hook("pull_request", changed())
+    auto.github.overrides[TOKEN] = httpx.Response(503)
+    step = timedelta(minutes=1 if hours < 1 else 5)
+    assert let_pass(auto, clock, work, timedelta(hours=hours), step) == 0
+    assert outcome(auto.db) == "unreachable"
+    assert auto.client.get(setting(auto)).json()["skipped"] == []  # it still waits
+    push(auto, SHA_C)  # its event is lost, too
+    del auto.github.overrides[TOKEN]
+    assert let_pass(auto, clock, work, timedelta(minutes=20), step) == 1
+    assert reviews(auto.db) == [(SHA_C, "COMPLETED")]
+    assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 1
+
+
+def test_an_outage_is_asked_about_less_and_less_and_not_forever(
+    auto: Team, hook: Hook, work: Work, clock: Clock
+) -> None:
+    hook("pull_request", changed())
+    auto.github.overrides[TOKEN] = httpx.Response(503)
+    before = tries(auto)
+    let_pass(auto, clock, work, timedelta(hours=1), timedelta(seconds=30))
+    first_hour = tries(auto) - before
+    assert 5 <= first_hour <= 10
+    let_pass(auto, clock, work, timedelta(hours=4), timedelta(minutes=1))
+    assert tries(auto) - before - first_hour <= 4 * 4
+    row = auto.db.scalars(select(PullUpdate)).one()
+    row.waiting_since = clock.now - timedelta(days=3, minutes=1)
+    auto.db.commit()
+    let_pass(auto, clock, work, timedelta(minutes=16), timedelta(minutes=4))
+    assert outcome(auto.db) == "github-error" and row.due_at is None
+    ended = tries(auto)
+    let_pass(auto, clock, work, timedelta(hours=1), timedelta(minutes=10))
+    assert tries(auto) == ended
+    # A new push gets the full time again.
+    del auto.github.overrides[TOKEN]
+    note(auto, clock)
+    assert let_pass(auto, clock, work, timedelta(minutes=3), timedelta(minutes=1)) == 1
+
+
+def note(team: Team, clock: Clock, number: int = 7) -> None:
+    """As a webhook would, at the time of the test's clock."""
+    assert note_pull_update(team.db, 11, 1001, number, clock.now)
+    team.db.commit()
+
+
+def test_an_outage_with_many_waiting_is_no_storm(
+    auto: Team, hook: Hook, work: Work, clock: Clock
+) -> None:
+    for number in range(1, 31):
+        note(auto, clock, number)
+    auto.github.overrides[TOKEN] = httpx.Response(503)
+    clock.now += timedelta(minutes=3)
+    before = tries(auto)
+    let_pass(auto, clock, work, timedelta(minutes=20), timedelta(seconds=10))
+    assert 15 <= tries(auto) - before <= 21  # one a minute for all of them together
+    waiting = select(func.count()).select_from(PullUpdate).where(PullUpdate.due_at.is_not(None))
+    assert auto.db.scalar(waiting) == 30
+
+
+def test_a_rate_limit_after_a_long_outage_is_waited_for(
+    auto: Team, hook: Hook, work: Work, clock: Clock
+) -> None:
+    hook("pull_request", changed())
+    auto.github.overrides[TOKEN] = httpx.Response(503)
+    let_pass(auto, clock, work, timedelta(hours=7), timedelta(minutes=5))
+    auto.github.overrides[TOKEN] = httpx.Response(429, headers={"retry-after": "600"})
+    let_pass(auto, clock, work, timedelta(minutes=16), timedelta(minutes=16))
+    assert outcome(auto.db) == "rate-limited"
+    del auto.github.overrides[TOKEN]
+    assert let_pass(auto, clock, work, timedelta(minutes=30), timedelta(minutes=5)) == 1
+
+
+def test_an_outage_does_not_use_up_the_tries_for_other_errors(
+    auto: Team, hook: Hook, work: Work, clock: Clock
+) -> None:
+    hook("pull_request", changed())
+    auto.github.overrides[TOKEN] = httpx.Response(503)
+    let_pass(auto, clock, work, timedelta(hours=7), timedelta(minutes=5))
+    auto.github.overrides[TOKEN] = httpx.Response(401)
+    before = tries(auto)
+    let_pass(auto, clock, work, timedelta(hours=1), timedelta(minutes=1))
+    assert outcome(auto.db) == "github-error"
+    assert tries(auto) - before == automatic.MAX_ATTEMPTS
 
 
 def test_a_rate_limit_does_not_use_up_a_try(auto: Team, hook: Hook, work: Work) -> None:

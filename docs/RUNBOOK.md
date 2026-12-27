@@ -39,7 +39,7 @@ Needs accounts that do not exist yet: a server, a domain name and a GitHub App.
    once, and there are no automatic reviews. A webhook can take access away and can ask for a
    review where an owner or admin switched automatic reviews on. It never gives access. Pull
    request events that failed while PRISM was down are asked for again within the hour, up to
-   three days back.
+   three days back. After more than 50 of them it takes several hours.
 
    Create a client secret and a private key. Never send either by message or commit them.
 5. **Folders and key.** User 10002 is the account PRISM runs as inside its containers.

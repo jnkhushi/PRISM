@@ -389,7 +389,8 @@ class PullUpdate(Base):
     """A pull request that changed, for the worker to look at. One row per pull request.
 
     ``due_at`` is set while it waits and empty once it was handled; ``outcome`` then says what
-    happened. While it waits, ``outcome`` is empty or "rate-limited". The event is not kept.
+    happened. While it waits, ``outcome`` is empty or says why GitHub has to be asked again:
+    "rate-limited" or "unreachable". The event is not kept.
     """
 
     __tablename__ = "pull_updates"

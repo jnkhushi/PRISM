@@ -19,8 +19,10 @@ SETTLE_TIME = timedelta(minutes=2)
 LONGEST_WAIT = timedelta(minutes=10)
 PULL_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
 MAX_PR_NUMBER = 2**31 - 1
-# The outcome of a row that still waits, until ``due_at`` at the earliest: GitHub said so.
+# The outcome of a row that still waits. Until ``due_at`` at the earliest, because GitHub said so:
 RATE_LIMITED = "rate-limited"
+# And because GitHub gave no answer:
+UNREACHABLE = "unreachable"
 
 
 def switched_on() -> ColumnElement[bool]:

@@ -18,12 +18,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import exists, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from prism.automatic import RATE_LIMITED, switched_on
+from prism.automatic import RATE_LIMITED, UNREACHABLE, switched_on
 from prism.billing.usage import LimitReachedError, count_review, credit_review, take_review
 from prism.core.config import Settings
 from prism.db.models import (
@@ -49,7 +49,10 @@ log = logging.getLogger("prism.worker.automatic")
 HOLD = timedelta(minutes=5)  # longer than the calls for one pull request can take
 RETRY_DELAY = timedelta(minutes=1)
 MAX_ATTEMPTS = 5
-GIVE_UP_AFTER = timedelta(hours=6)
+GIVE_UP_AFTER = timedelta(hours=6)  # of rate limits
+# An outage is nobody's fault here and ends by itself. As long as GitHub keeps missed webhooks.
+OUTAGE_GIVE_UP_AFTER = timedelta(days=3)
+LONGEST_RETRY_DELAY = timedelta(minutes=15)
 MAX_PER_ROUND = 20
 
 QUEUED = "queued"
@@ -63,7 +66,8 @@ class _Skip(Exception):  # noqa: N818  (an answer, not an error)
 class _Later(Exception):  # noqa: N818
     def __init__(self, at: datetime | None = None, *, unreachable: bool = False) -> None:
         super().__init__("later")
-        self.at = at  # set for a rate limit, which does not use up an attempt
+        # Neither a rate limit, for which ``at`` is set, nor an outage uses up an attempt.
+        self.at = at
         self.unreachable = unreachable
 
 
@@ -149,6 +153,7 @@ def _handle(
             return True
         if update.attempts == 0 and update.outcome is None:
             update.waiting_since = utcnow()  # time spent in PRISM's own queue is not GitHub's fault
+        before = update.outcome
         update.outcome = None
         update.attempts += 1
         held = update.due_at = utcnow() + HOLD
@@ -177,7 +182,9 @@ def _handle(
         if update is None:
             return False
         if problem is not None:
-            done = _try_again(update, problem)
+            done = _try_again(update, problem, before)
+            if problem.unreachable:
+                _hold_back(session)
             session.commit()
             if problem.unreachable:
                 raise problem
@@ -197,18 +204,43 @@ def _settle(update: PullUpdate, outcome: str) -> None:
     update.updated_at = utcnow()
 
 
-def _try_again(update: PullUpdate, problem: _Later) -> bool:
+def _try_again(update: PullUpdate, problem: _Later, before: str | None) -> bool:
+    """Set the next try, or give up and return True. ``before`` is why it waited until now."""
     now = utcnow()
-    if problem.at is not None:
+    waited = now - update.waiting_since
+    if problem.unreachable:
         update.attempts -= 1
-    if update.attempts >= MAX_ATTEMPTS or now - update.waiting_since > GIVE_UP_AFTER:
+        give_up = waited > OUTAGE_GIVE_UP_AFTER
+        update.outcome = UNREACHABLE
+        # As long again as it has lasted, so the tries become rarer by themselves.
+        at = now + min(waited, LONGEST_RETRY_DELAY)
+    elif problem.at is not None:
+        update.attempts -= 1
+        # The hours of an outage do not count against the rate limit that may follow it.
+        give_up = waited > (OUTAGE_GIVE_UP_AFTER if before == UNREACHABLE else GIVE_UP_AFTER)
+        update.outcome = RATE_LIMITED
+        at = problem.at
+    else:
+        give_up = update.attempts >= MAX_ATTEMPTS
+        at = now + RETRY_DELAY * update.attempts
+    if give_up:
         _settle(update, "github-error")
         return True
-    if problem.at is not None:
-        update.outcome = RATE_LIMITED
     # At least a moment ahead, whatever GitHub's clock says.
-    update.due_at = max(problem.at or now + RETRY_DELAY * update.attempts, now + RETRY_DELAY)
+    update.due_at = max(at, now + RETRY_DELAY)
     return False
+
+
+def _hold_back(session: Session) -> None:
+    """GitHub is away: a worker asks once a minute, however many pull requests wait.
+
+    Rows that others have locked are left alone, so this waits for nobody.
+    """
+    soon = utcnow() + RETRY_DELAY
+    for update in session.scalars(
+        select(PullUpdate).where(PullUpdate.due_at < soon).with_for_update(skip_locked=True)
+    ):
+        update.due_at = soon
 
 
 class _Target:
@@ -305,7 +337,9 @@ def _queue(
                         Audit.workspace_id == workspace.id,
                         Audit.pr_number == pull.number,
                         Audit.head_sha == pull.head_sha,
-                        Audit.status.not_in(("FAILED", "CANCELLED")),
+                        Audit.status != "FAILED",
+                        # A person's cancellation stands. PRISM's own ones always give a reason.
+                        or_(Audit.status != "CANCELLED", Audit.failure_reason.is_(None)),
                     )
                 )
             ):
