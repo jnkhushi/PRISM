@@ -12,7 +12,8 @@ Read [what it stores](CUSTOMER_SECURITY_OVERVIEW.md) and [what it misses](EVALUA
    and pick one or two. In an organisation, an owner may have to approve it.
    PRISM asks for read access to contents, pull requests and metadata. If GitHub shows any other
    permission, stop and tell us.
-3. **Wait for activation.** You can already browse pull requests and run the sample review.
+3. **Wait for activation.** You can already browse pull requests. Reviews, including the
+   sample review, start after activation.
 4. **Run a review.** Repositories → pick one → pick a pull request → *Start review*.
 5. **Read the result.**
 

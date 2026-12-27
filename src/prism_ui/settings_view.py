@@ -66,8 +66,8 @@ def _workspaces(client: PrismApi, me: MeResponse, items: list[WorkspaceOut]) -> 
                 )
             if workspace.status == "PENDING":
                 st.caption(
-                    "PRISM switches on new workspaces by hand. You can browse pull requests and "
-                    "run the sample review until then."
+                    "PRISM switches on new workspaces by hand. You can browse pull requests "
+                    "until then."
                 )
 
             if workspace.my_role != "MEMBER":

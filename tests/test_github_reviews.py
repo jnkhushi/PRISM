@@ -647,7 +647,8 @@ def test_deleting_an_account_removes_the_person_not_the_teams_reviews(
     team: Team, db: Session, work: Callable[..., int]
 ) -> None:
     audit = _prepare(team)
-    team.call("POST", "/api/audits", json={"fixture_id": "sample-pr-1"})
+    sample = team.call("POST", "/api/audits", json={"fixture_id": "sample-pr-1"})
+    assert (sample.status_code, sample.json()["source"]) == (202, "FIXTURE")
     assert team.call("DELETE", "/api/me").status_code == 200
     db.expire_all()
     assert db.scalar(select(func.count()).select_from(User)) == 0
