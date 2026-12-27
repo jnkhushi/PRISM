@@ -96,7 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health/worker", tags=["ops"])
     def worker_health() -> JSONResponse:
-        """503 when no worker looked for work lately, or a review has waited far too long."""
+        """503 when no worker looked for work lately, a review has waited far too long, or no
+        scanner worked in the latest review."""
         try:
             with Session(engine) as session:
                 status = queue_status(session, settings, datetime.now(UTC))
