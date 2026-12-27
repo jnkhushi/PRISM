@@ -81,6 +81,21 @@ def github_problem(exc: GitHubApiError) -> ProblemError:
         return ProblemError(
             503, "github-rate-limited", "GitHub rate limit reached", detail=f"Retry after {when}"
         )
+    if exc.code == "forbidden":
+        return ProblemError(
+            403,
+            "github-permission",
+            "GitHub did not allow PRISM to read this",
+            detail="The PRISM GitHub App needs Contents, Metadata and Pull requests, read-only. "
+            "The account's owner can check this in the App's installation settings on GitHub.",
+        )
+    if exc.code in ("unreachable", "server"):
+        return ProblemError(
+            502,
+            "github-unreachable",
+            "GitHub is not reachable or has a problem",
+            detail="Try again in a few minutes.",
+        )
     return ProblemError(502, "github-error", "GitHub request failed", detail=exc.code)
 
 

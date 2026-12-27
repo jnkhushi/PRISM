@@ -34,7 +34,7 @@ GitHub → profile picture → **Settings** → **Developer settings** → **Git
 |---|---|---|
 | GitHub App name | Anything unique, for example `PRISM Dev <name>` | Shown on the install and sign-in screens |
 | Homepage URL | The public repository's URL | Required by the form |
-| Callback URL | `http://127.0.0.1:8000/api/auth/github/callback` | Where GitHub returns after sign-in. Must match `PRISM_GITHUB_OAUTH_REDIRECT_URL` exactly |
+| Callback URL | `http://127.0.0.1:8000/api/auth/github/callback` | Where GitHub returns after sign-in. Must match `PRISM_GITHUB_OAUTH_REDIRECT_URL` exactly. If GitHub offers wildcard matching for callback addresses, leave it off |
 | Expire user authorization tokens | **On** | PRISM expects 8-hour tokens with a refresh token. GitHub makes this compulsory for new Apps from 5 January 2027 |
 | Request user authorization (OAuth) during installation | Off | PRISM signs people in separately |
 | Enable Device Flow | Off | Not used |

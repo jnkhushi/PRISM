@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 from prism.review import report
-from prism.review.pipeline import run_review
+from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.present import finding_payload, fixture_payload, status_counts
 from prism.review.scanners import RecordedScannerRunner
 from prism.review.source import SourceError, load_fixture
@@ -96,7 +96,10 @@ def handle(request: httpx.Request, store: dict[str, dict[str, Any]]) -> httpx.Re
         except SourceError:
             return _problem(404, "not-found", "Not found")
         created = datetime.now(UTC).isoformat()
-        result = run_review(source, RecordedScannerRunner())
+        try:
+            result = run_review(source, RecordedScannerRunner())
+        except ScannersFailedError:
+            return _problem(503, "scanners-failed", "No scanner finished, so nothing was checked")
         audit_id = str(uuid.uuid4())
         while len(store) >= MAX_STORED_REVIEWS:
             store.pop(min(store, key=lambda k: store[k]["created_at"]))

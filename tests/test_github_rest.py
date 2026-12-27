@@ -161,6 +161,9 @@ def test_repo_with_unsafe_name_from_github_is_rejected() -> None:
             "rate_limited",
         ),
         (httpx.Response(429, headers={"retry-after": "30"}), "rate_limited"),
+        (httpx.Response(429), "rate_limited"),
+        (httpx.Response(403, json={"message": "Secondary rate limit exceeded"}), "rate_limited"),
+        (httpx.Response(403, json={"message": "Resource not accessible"}), "forbidden"),
     ],
 )
 def test_error_mapping(response: httpx.Response, code: str) -> None:
@@ -171,6 +174,26 @@ def test_error_mapping(response: httpx.Response, code: str) -> None:
     assert TOKEN not in str(info.value)
     if code == "rate_limited":
         assert info.value.retry_at is not None
+
+
+def test_a_limited_file_download_is_a_rate_limit() -> None:
+    """Files are streamed, so GitHub's message has to be read before it can be understood."""
+    message = b'{"message": "You have exceeded a secondary rate limit"}'
+
+    with pytest.raises(GitHubApiError) as info:
+        _client(lambda _: httpx.Response(403, content=iter([message]))).get_blob(
+            "acme/app", "a" * 40, max_bytes=10
+        )
+    assert info.value.code == "rate_limited"
+
+
+def test_one_installation_with_its_accepted_permissions() -> None:
+    raw = installation(11, "acme")
+
+    item = _client(lambda _: httpx.Response(200, json=raw)).get_installation(11)
+    assert (item.id, item.permissions["pull_requests"]) == (11, "read")
+    with pytest.raises(GitHubApiError, match="unexpected installation"):
+        _client(lambda _: httpx.Response(200, json=raw)).get_installation(12)
 
 
 def test_primary_rate_limit_uses_reset_time() -> None:

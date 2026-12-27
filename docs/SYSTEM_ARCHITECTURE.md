@@ -152,7 +152,8 @@ stateDiagram-v2
     VERIFYING --> REPORTING
     REPORTING --> COMPLETED
     FETCHING --> FAILED: GitHub error / access revoked
-    SCANNING --> PARTIAL: scanner timeout (continue w/o it)
+    SCANNING --> PARTIAL: a scanner failed (continue w/o it)
+    SCANNING --> FAILED: no scanner finished
     INVESTIGATING --> PARTIAL: budget exhausted
     VERIFYING --> PARTIAL: budget exhausted (unverified → UNCERTAIN)
     QUEUED --> CANCELLED
@@ -164,7 +165,7 @@ stateDiagram-v2
     CANCELLED --> [*]
 ```
 
-Note: `PARTIAL` is a flag that continues into `REPORTING`; the report always gets produced from whatever completed, with explicit gaps.
+Note: `PARTIAL` is a flag that continues into `REPORTING`; the report gets produced from whatever completed, with explicit gaps. If no scanner completed there is nothing to report, so the review is `FAILED` and has no report.
 
 ---
 
@@ -214,10 +215,10 @@ scanners-image/   Dockerfile for prism-scanners (pinned versions)
 | # | Scenario | Detection | Behaviour |
 |---|---|---|---|
 | F1 | Worker crashes mid-audit | Lease expires (no heartbeat 60 s) | Reaper marks job dead; audit re-queued **once** from last persisted stage; second failure → `FAILED` |
-| F2 | GitHub 404/403 (access revoked, PR deleted) | HTTP status | `FAILED` with reason; no retry |
-| F3 | GitHub rate limit (403/429 + rate headers) | Headers | Back off until reset if < 5 min, else `FAILED` with retry-after shown |
+| F2 | GitHub 401/403/404/422 (access revoked, permission missing, App suspended, PR deleted) | HTTP status; for a refused token, the installation's own record | `FAILED` with its own reason, never called a network problem; no retry |
+| F3 | GitHub rate limit (403/429) | Headers, or GitHub's message when they are absent | Wait until GitHub's reset time without using up an attempt; `FAILED` after 6 h in the queue |
 | F4 | PR too large | File/line count after fetch | Refuse, or scanners-only mode (per NFR-PERF-3) |
-| F5 | Scanner timeout / crash / malformed JSON | Exit code, timeout, parse error | That scanner marked `FAILED`; audit continues; report lists gap |
+| F5 | Scanner timeout / crash / malformed JSON | Exit code, timeout, parse error | That scanner marked `FAILED`; audit continues; report lists gap. If all fail: one more attempt, then `FAILED` without a report |
 | F6 | Scanner output huge (e.g. 100k findings) | Size cap on stdout (e.g. 20 MB) and count cap | Truncate with flag; `PARTIAL` |
 | F7 | LLM API 5xx/overloaded/timeout | SDK exceptions | SDK retries (bounded); then agent `FAILED`; audit continues |
 | F8 | LLM output fails schema | Structured-output failure / parse error | One repair retry; then agent `FAILED` |

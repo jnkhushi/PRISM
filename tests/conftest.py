@@ -26,6 +26,12 @@ def no_waiting_for_github(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("prism.github.rest.RETRY_WAITS", (0.0, 0.0))
 
 
+@pytest.fixture(autouse=True)
+def nothing_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One test's configured secrets must not change what another one prints."""
+    monkeypatch.setattr("prism.core.logging._hidden", ())
+
+
 @pytest.fixture
 def settings() -> Settings:
     """Settings for tests that need no real database."""

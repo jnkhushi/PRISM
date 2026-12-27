@@ -153,6 +153,7 @@ class FakeGitHub:
         }
         self.token_repos: list[dict[str, Any]] = []
         self.tokens_revoked: list[str] = []
+        self.installation_tokens_ended = 0
         # Force a response for a path, e.g. {"/repos/acme/app/pulls": httpx.Response(404)}.
         self.overrides: dict[str, httpx.Response] = {}
 
@@ -202,6 +203,9 @@ class FakeGitHub:
             return httpx.Response(204)
         if path == f"/applications/{CLIENT_ID}/token" and request.method == "DELETE":
             self.tokens_revoked.append(json.loads(request.content)["access_token"])
+            return httpx.Response(204)
+        if path == "/installation/token" and request.method == "DELETE":
+            self.installation_tokens_ended += 1
             return httpx.Response(204)
         if path == "/app":
             return httpx.Response(200, json=self.app)

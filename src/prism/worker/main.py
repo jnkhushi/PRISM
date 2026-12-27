@@ -23,8 +23,10 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 
 import httpx
+from pydantic import SecretStr
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError
@@ -49,14 +51,17 @@ from prism.db.models import (
 from prism.github.app_auth import (
     GitHubAppAuthError,
     GitHubAppCredentials,
+    InstallationToken,
     create_app_jwt,
+    end_installation_token,
     mint_installation_token,
+    missing_permissions,
 )
 from prism.github.fetch import fetch_pull_source
 from prism.github.rest import GitHubApiError, GitHubRestClient
 from prism.review import report
-from prism.review.models import ReviewResult, StageEvent
-from prism.review.pipeline import run_review
+from prism.review.models import ReviewResult, ScannerRun, StageEvent, Toolchain
+from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.scanners import DockerScannerRunner, RecordedScannerRunner, ScannerRunner
 from prism.review.source import ReviewSource, SourceError, load_fixture
 from prism.worker.maintenance import run_maintenance
@@ -66,7 +71,6 @@ log = logging.getLogger("prism.worker")
 RunnerFactory = Callable[[Settings], ScannerRunner]
 
 
-TRANSIENT_GITHUB = frozenset({"rate_limited", "server", "unreachable"})
 RETRY_DELAY = timedelta(seconds=30)
 MAX_QUEUE_TIME = timedelta(hours=6)
 MAINTENANCE_INTERVAL = timedelta(hours=1)
@@ -158,8 +162,13 @@ def _fail_audit(session: Session, audit_id: uuid.UUID, reason: str) -> None:
         credit_review(session, audit.id, utcnow())  # no report, so it does not count
 
 
-def _persist(session: Session, audit: Audit, result: ReviewResult) -> None:
-    for run in result.scanner_runs:
+class _Scanned(NamedTuple):
+    runs: tuple[ScannerRun, ...]
+    toolchain: Toolchain
+
+
+def _keep_scanner_runs(session: Session, audit: Audit, outcome: _Scanned) -> None:
+    for run in outcome.runs:
         session.add(
             ScannerRunRow(
                 audit_id=audit.id,
@@ -168,6 +177,12 @@ def _persist(session: Session, audit: Audit, result: ReviewResult) -> None:
                 payload=run.model_dump(mode="json"),
             )
         )
+    audit.toolchain = outcome.toolchain.model_dump(mode="json")
+    audit.scanner_mode = outcome.toolchain.scanner_mode
+
+
+def _persist(session: Session, audit: Audit, result: ReviewResult) -> None:
+    _keep_scanner_runs(session, audit, _Scanned(result.scanner_runs, result.toolchain))
     for finding in result.findings:
         session.add(
             FindingRow(
@@ -194,8 +209,6 @@ def _persist(session: Session, audit: Audit, result: ReviewResult) -> None:
     audit.merge_base_sha = result.pr.merge_base_sha
     audit.status = "PARTIAL" if result.is_partial else "COMPLETED"
     audit.is_partial = result.is_partial
-    audit.toolchain = result.toolchain.model_dump(mode="json")
-    audit.scanner_mode = result.toolchain.scanner_mode
     audit.current_stage = None
     audit.finished_at = utcnow()
 
@@ -267,6 +280,19 @@ def load_github_source(
         ids = (installation.github_installation_id, repo.github_repo_id)
     if not settings.github_app_ready:
         raise SourceError("the PRISM GitHub App is not configured on this server")
+    return _read_pull_request(settings, http, ids, full_name, number, pinned, on_progress)
+
+
+def _read_pull_request(
+    settings: Settings,
+    http: httpx.Client,
+    ids: tuple[int, int],
+    full_name: str,
+    number: int,
+    pinned: tuple[str, str],
+    on_progress: Callable[[], None],
+) -> ReviewSource:
+    """``ids`` are GitHub's for the installation and the repository, ``pinned`` base and head."""
     try:
         token = mint_installation_token(
             http,
@@ -276,39 +302,112 @@ def load_github_source(
             api_url=settings.github_api_url,
             api_version=settings.github_api_version,
         )
-        client = GitHubRestClient(
-            http,
-            api_url=settings.github_api_url,
-            api_version=settings.github_api_version,
-            token=token.token,
-        )
+    except GitHubAppAuthError as exc:
+        raise _token_problem(exc, settings, http, ids[0]) from None
+    try:
+        client = _github_client(settings, http, token.token)
         pull = client.get_pull(full_name, number)
+        if pull.base_repo_id not in (None, ids[1]):
+            raise SourceError("another repository now has this name; refresh the repository list")
         # The branch may have moved since. Review exactly what the person asked for.
         pull = pull.model_copy(update={"base_sha": pinned[0], "head_sha": pinned[1]})
         return fetch_pull_source(client, full_name, pull, on_progress=on_progress)
-    except GitHubAppAuthError as exc:
-        status = exc.status_code
-        if status in (403, 404, 422):
-            raise SourceError("GitHub no longer lets PRISM read this repository") from None
-        if status is not None and status < 500:
-            log.error("GitHub App sign-in failed: %s", exc)
-            raise SourceError("PRISM could not sign in to GitHub as its App") from None
-        raise RetryLaterError(
-            "GitHub is not reachable", utcnow() + RETRY_DELAY, free=False
-        ) from None
     except GitHubApiError as exc:
-        if exc.code in TRANSIENT_GITHUB:
-            free = exc.code == "rate_limited"
-            raise RetryLaterError(
-                "GitHub's rate limit was reached" if free else "GitHub is not reachable",
-                exc.retry_at or utcnow() + RETRY_DELAY,
-                free=free,
-            ) from None
-        if exc.code in ("not_found", "forbidden", "unauthorized"):
-            raise SourceError(
+        raise _read_problem(exc, token) from None
+    finally:
+        # Scanning needs no GitHub access, so the token ends before any scanner starts.
+        if not end_installation_token(
+            http, token, api_url=settings.github_api_url, api_version=settings.github_api_version
+        ):
+            log.info("an installation token was not ended early; it expires within the hour")
+
+
+def _github_client(settings: Settings, http: httpx.Client, token: SecretStr) -> GitHubRestClient:
+    return GitHubRestClient(
+        http,
+        api_url=settings.github_api_url,
+        api_version=settings.github_api_version,
+        token=token,
+    )
+
+
+def _not_reachable() -> RetryLaterError:
+    return RetryLaterError("GitHub is not reachable", utcnow() + RETRY_DELAY, free=False)
+
+
+def _rate_limited(until: datetime | None) -> RetryLaterError:
+    at = until or utcnow() + RETRY_DELAY
+    return RetryLaterError("GitHub's rate limit was reached", at, free=True)
+
+
+def _token_problem(
+    exc: GitHubAppAuthError, settings: Settings, http: httpx.Client, installation_id: int
+) -> SourceError | RetryLaterError:
+    """What to do and say when GitHub gave no usable token."""
+    match exc.code:
+        case "rate_limited":
+            return _rate_limited(exc.retry_at)
+        case "unreachable" | "server":
+            return _not_reachable()
+        case "refused":
+            return SourceError(_why_refused(settings, http, installation_id))
+        case "permissions":
+            log.error("GitHub App token refused by PRISM: %s", exc)
+            return SourceError(
+                "GitHub gave PRISM other rights than the read-only ones it asked for, so nothing "
+                "was read"
+            )
+        case "credentials":
+            log.error("GitHub App sign-in failed: %s", exc)
+            return SourceError("PRISM could not sign in to GitHub as its App")
+        case "malformed":
+            log.error("GitHub App sign-in failed: %s", exc)
+            return SourceError("GitHub returned data PRISM does not understand")
+
+
+def _why_refused(settings: Settings, http: httpx.Client, installation_id: int) -> str:
+    """GitHub answers a missing permission and a removed repository alike, so ask which it is."""
+    unknown = "GitHub no longer lets PRISM read this repository"
+    try:
+        jwt = create_app_jwt(GitHubAppCredentials.from_settings(settings))
+        installation = _github_client(settings, http, SecretStr(jwt)).get_installation(
+            installation_id
+        )
+    except GitHubApiError, GitHubAppAuthError:
+        return unknown
+    if installation.suspended_at is not None:
+        return "the PRISM GitHub App is suspended for this account"
+    if missing := missing_permissions(installation.permissions):
+        return (
+            f"the PRISM GitHub App lacks a permission it needs ({', '.join(missing)}: read). The "
+            "account's owner has to accept it in the App's installation settings on GitHub"
+        )
+    return unknown
+
+
+def _read_problem(exc: GitHubApiError, token: InstallationToken) -> SourceError | RetryLaterError:
+    """What to do and say when a read failed although GitHub gave a token."""
+    match exc.code:
+        case "rate_limited":
+            return _rate_limited(exc.retry_at)
+        case "unreachable" | "server":
+            return _not_reachable()
+        case "unauthorized" if token.is_expired():
+            return RetryLaterError("reading the pull request took too long", utcnow(), free=False)
+        case "forbidden":
+            return SourceError(
+                "GitHub refused PRISM permission to read this repository. Its organization may "
+                "limit which apps or addresses can read it"
+            )
+        case "not_found" | "unauthorized":
+            return SourceError(
                 "GitHub no longer lets PRISM read this repository, or the commit is gone"
-            ) from None
-        raise SourceError("GitHub returned data PRISM does not understand") from None
+            )
+    if exc.status_code in (301, 302, 307, 308):
+        return SourceError(
+            "the repository was renamed or moved; refresh the repository list and start again"
+        )
+    return SourceError("GitHub returned data PRISM does not understand")
 
 
 def process_job(
@@ -335,6 +434,13 @@ def process_job(
         except RetryLaterError as exc:
             with claim.session() as (session, job, audit):
                 _requeue(session, job, audit, str(exc), exc.at, free=exc.free)
+        except ScannersFailedError as exc:
+            # The customer cannot fix this, so the person running PRISM has to see it.
+            log.error("review job %s: no scanner finished (%s)", job_id, exc.statuses)
+            with claim.session() as (session, job, audit):
+                _requeue(session, job, audit, str(exc), utcnow() + RETRY_DELAY, free=False)
+                if job.state == "DEAD":
+                    _keep_scanner_runs(session, audit, _Scanned(exc.runs, exc.toolchain))
         except LeaseLostError, CancelledByUserError:
             raise
         except Exception:
@@ -451,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="exit when no job is waiting")
     args = parser.parse_args(argv)
     settings = get_settings()
-    configure_logging(settings.log_level, settings.log_format)
+    configure_logging(settings.log_level, settings.log_format, settings.secret_values())
     if settings.github_app_ready:
         # The API accepts reviews on the strength of this key. Without the check, each one would
         # fail later, with a message that blames GitHub.

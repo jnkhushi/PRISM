@@ -1,16 +1,19 @@
 """Logging setup with secret scrubbing (SECURITY_THREAT_MODEL TH-07).
 
 Every log line, including exception tracebacks, passes through ``scrub()`` before it is
-written. This is a safety net, not permission to log secrets: code should still never pass
-tokens or keys to a logger.
+written. It removes the secrets PRISM was configured with, whatever they look like, and anything
+that has the format of a known kind of secret. This is a safety net, not permission to log secrets:
+code should still never pass tokens or keys to a logger.
 """
 
 import json
 import logging
 import re
 import sys
+from collections.abc import Iterable
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 REDACTED = "[REDACTED]"
 
@@ -34,13 +37,19 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization headers. The token is removed but the scheme name stays.
     (re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9\-._~+/]+=*"), REDACTED),
     (re.compile(r"(?i)(?<=\btoken )[A-Za-z0-9\-._~+/]{20,}=*"), REDACTED),
+    # Basic authentication, which holds the App's client ID and secret when a token is revoked.
+    (re.compile(r"(?<=\bBasic )[A-Za-z0-9+/]{20,}=*"), REDACTED),
+    # Secrets named in a form or an address. ``code`` and ``state`` are GitHub's sign-in answer,
+    # which the web server writes down with the address it was asked for.
+    (re.compile(r"\b((?:client_secret|access_token|refresh_token)=)[^&\s\"']+"), rf"\1{REDACTED}"),
+    (re.compile(r"([?&](?:code|state|code_verifier)=)[^&\s\"']+"), rf"\1{REDACTED}"),
     # Passwords embedded in URLs: scheme://user:password@host. The username is kept so the
     # log is still useful.
     (re.compile(r"(?<=://)([^:/@\s]+):[^@/\s]+(?=@)"), rf"\1:{REDACTED}"),
-    # PEM private key blocks, such as the GitHub App private key.
+    # PEM private key blocks, such as the GitHub App private key, also when cut short.
     (
         re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
             re.DOTALL,
         ),
         REDACTED,
@@ -48,8 +57,27 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+# Shorter values are left alone: hiding a password like "prism" would garble every line.
+MIN_HIDDEN_CHARS = 8
+_hidden: tuple[str, ...] = ()
+
+
+def hide_values(values: Iterable[str]) -> None:
+    """From now on remove exactly these texts, replacing the ones named before.
+
+    GitHub's client secret is 40 hexadecimal digits, just like a commit ID, so no pattern can
+    tell it apart. Only its value can.
+    """
+    global _hidden
+    found = {form for v in values if len(v) >= MIN_HIDDEN_CHARS for form in (v, quote(v, safe=""))}
+    # The longest first, so that no secret is left behind in part.
+    _hidden = tuple(sorted(found, key=len, reverse=True))
+
+
 def scrub(text: str) -> str:
-    """Return ``text`` with known secret formats replaced by ``[REDACTED]``."""
+    """Return ``text`` with secrets replaced by ``[REDACTED]``."""
+    for value in _hidden:
+        text = text.replace(value, REDACTED)
     for pattern, replacement in _SECRET_PATTERNS:
         text = pattern.sub(replacement, text)
     return text
@@ -80,8 +108,11 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry)
 
 
-def configure_logging(level: str = "INFO", style: str = "text") -> None:
+def configure_logging(
+    level: str = "INFO", style: str = "text", secrets: Iterable[str] = ()
+) -> None:
     """Send all logging, including uvicorn's, through one scrubbing handler on stderr."""
+    hide_values(secrets)
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(
         JsonFormatter()
