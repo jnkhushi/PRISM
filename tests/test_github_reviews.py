@@ -52,7 +52,7 @@ from prism.db.models import (
 )
 from prism.review.scanners import RecordedScannerRunner
 from prism.worker.main import claim_job, process_job, run_until_idle
-from prism.worker.maintenance import purge_expired, remove_abandoned_workspaces
+from prism.worker.maintenance import purge_expired, remove_abandoned_workspaces, run_maintenance
 
 REPO = "acme/app"
 LINE = "subprocess.call(cmd, shell=True)"
@@ -685,12 +685,40 @@ def test_retention_deletes_old_reviews_of_each_customer(
     assert entry.details["reviews"] == 1
 
 
+def test_one_refused_deletion_does_not_stop_retention(
+    team: Team, db: Session, factory: sessionmaker[Session], settings: Settings,
+    work: Callable[..., int], caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
+    """The hourly run commits each kind by itself. Here Postgres refuses one that comes later."""
+    _prepare(team)
+    work()
+    db.execute(update(Workspace).values(retention_days=30))
+    db.execute(update(Audit).values(created_at=datetime.now(UTC) - timedelta(days=31)))
+    db.execute(
+        text(
+            "CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$"
+        )
+    )
+    db.execute(
+        text(
+            "CREATE TRIGGER refuse_delete BEFORE DELETE ON oauth_login_states "
+            "FOR EACH STATEMENT EXECUTE FUNCTION refuse_delete()"
+        )
+    )
+    run_maintenance(factory, settings)
+    assert db.scalar(select(func.count()).select_from(Audit)) == 0
+    entry = db.scalars(select(AuditLogEntry).where(AuditLogEntry.action == "retention.purge")).one()
+    assert entry.details == {"reviews": 1}
+    assert "deleting old login_states" in caplog.text
+
+
 def test_source_left_by_a_killed_worker_is_removed(tmp_path: Path) -> None:
     (tmp_path / "ws-old").mkdir()
     (tmp_path / "keep").mkdir()
     later = datetime.now(UTC).timestamp() + 3 * 3600
-    assert remove_abandoned_workspaces(tmp_path) == 0  # still in use
-    assert remove_abandoned_workspaces(tmp_path, now=later) == 1
+    assert remove_abandoned_workspaces(tmp_path, 2 * 3600) == (0, {})  # still in use
+    assert remove_abandoned_workspaces(tmp_path, 2 * 3600, now=later) == (1, {})
     assert [p.name for p in tmp_path.iterdir()] == ["keep"]
 
 

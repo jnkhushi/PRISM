@@ -64,7 +64,7 @@ from prism.review.models import ReviewResult, ScannerRun, StageEvent, Toolchain
 from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.scanners import DockerScannerRunner, RecordedScannerRunner, ScannerRunner
 from prism.review.source import ReviewSource, SourceError, load_fixture
-from prism.worker.maintenance import run_maintenance
+from prism.worker.maintenance import Housekeeping
 
 log = logging.getLogger("prism.worker")
 
@@ -73,7 +73,6 @@ RunnerFactory = Callable[[Settings], ScannerRunner]
 
 RETRY_DELAY = timedelta(seconds=30)
 MAX_QUEUE_TIME = timedelta(hours=6)
-MAINTENANCE_INTERVAL = timedelta(hours=1)
 
 
 class LeaseLostError(Exception):
@@ -526,8 +525,12 @@ def run_until_idle(
     runner_factory: RunnerFactory = default_runner,
     http_factory: Callable[[], httpx.Client] = github_http,
     stop: threading.Event | None = None,
+    between_reviews: Callable[[], None] | None = None,
 ) -> int:
-    """Process jobs until none is runnable or ``stop`` is set. Returns how many were processed."""
+    """Process jobs until none is runnable or ``stop`` is set. Returns how many were processed.
+
+    ``between_reviews`` is called after each one, because a busy queue may never run empty.
+    """
     done = 0
     lease = lease_for(settings)
     while stop is None or not stop.is_set():
@@ -538,6 +541,8 @@ def run_until_idle(
             return done
         process_job(factory, job_id, settings, runner_factory, http_factory)
         done += 1
+        if between_reviews is not None and (stop is None or not stop.is_set()):
+            between_reviews()
     return done
 
 
@@ -574,13 +579,13 @@ def main(argv: list[str] | None = None) -> int:
     # Python would otherwise ignore the stop signal and be killed in the middle of a review.
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    next_maintenance = utcnow()
+    housekeeping = Housekeeping(factory, settings, stop)
     while not stop.is_set():
-        if utcnow() >= next_maintenance:
-            run_maintenance(factory, settings)
-            next_maintenance = utcnow() + MAINTENANCE_INTERVAL
+        housekeeping.run_if_due()
         try:
-            processed = run_until_idle(factory, settings, worker_id, stop=stop)
+            processed = run_until_idle(
+                factory, settings, worker_id, stop=stop, between_reviews=housekeeping.run_if_due
+            )
         except OperationalError:  # the database restarted; a lease protects any lost job
             log.exception("database not reachable; trying again")
             if args.once:
