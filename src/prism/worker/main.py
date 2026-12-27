@@ -5,7 +5,8 @@ renewed at every stage. A job whose lease expired is claimed again, up to ``max_
 after that the audit is FAILED. A worker that lost its lease (it was paused, or the review was
 deleted) may not write anything more: every write first checks that the claim is still its own.
 
-Customers share the workers: the next job comes from whoever has the fewest reviews running.
+Customers take turns: the next job comes from whoever has the fewest reviews running and, among
+those, had a turn longest ago. Within one customer the oldest review goes first.
 Pull requests are read with a token for one repository, minted per review and never stored.
 The worker never talks to an LLM (O3 pending).
 
@@ -27,7 +28,7 @@ from typing import NamedTuple
 
 import httpx
 from pydantic import SecretStr
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Select, and_, exists, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased, sessionmaker
@@ -47,6 +48,7 @@ from prism.db.models import (
     ScannerRunRow,
     WorkerHeartbeat,
     Workspace,
+    WorkspaceMember,
 )
 from prism.github.app_auth import (
     GitHubAppAuthError,
@@ -73,6 +75,8 @@ RunnerFactory = Callable[[Settings], ScannerRunner]
 
 RETRY_DELAY = timedelta(seconds=30)
 MAX_QUEUE_TIME = timedelta(hours=6)
+CHOOSING = text("SELECT pg_advisory_xact_lock(hashtextextended('prism:claim-job', 0))")
+NOBODY = uuid.UUID(int=0)  # reviews whose customer and requester are both gone share one turn
 
 
 class LeaseLostError(Exception):
@@ -110,32 +114,83 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def claim_job(session: Session, worker_id: str, lease: timedelta) -> uuid.UUID | None:
-    """Claim the oldest runnable job, or None. Exhausted jobs are failed on the way."""
-    other = aliased(Job)
-    running = (
-        select(func.count())
-        .select_from(other)
-        .where(other.workspace_id == Job.workspace_id, other.state == "RUNNING")
+def _next_job(now: datetime) -> Select[Job]:
+    """The runnable job whose turn it is, locked. Jobs that another worker is claiming are skipped.
+
+    A customer's last turn is read from the leases of its jobs. They stay after a job ends, so
+    turns survive a restart and hold for all workers, and a retry counts as a turn as well.
+    """
+    # A sample review names no customer. When its requester belongs to one workspace, it counts for
+    # that one. With several, nothing says which of them it was for, and none is charged on a
+    # guess: like a person without any, the requester is then a customer of their own.
+    other = aliased(WorkspaceMember)
+    only_workspace = (
+        select(WorkspaceMember.workspace_id)
+        .where(
+            WorkspaceMember.user_id == Audit.requested_by,
+            WorkspaceMember.status == "ACTIVE",
+            ~exists().where(
+                other.user_id == WorkspaceMember.user_id,
+                other.status == "ACTIVE",
+                other.workspace_id != WorkspaceMember.workspace_id,
+            ),
+        )
         .scalar_subquery()
     )
-    while True:
-        now = utcnow()
-        job = session.scalars(
-            select(Job)
-            .where(
-                or_(
-                    and_(
-                        Job.state == "READY",
-                        or_(Job.not_before.is_(None), Job.not_before <= now),
-                    ),
-                    and_(Job.state == "RUNNING", Job.lease_expires_at < now),
-                )
+    queue = (
+        select(
+            Job.id,
+            Job.state,
+            Job.lease_expires_at,
+            func.coalesce(
+                Job.workspace_id, only_workspace, Audit.requested_by, literal(NOBODY)
+            ).label("customer"),
+        )
+        .join(Audit, Audit.id == Job.audit_id)
+        .cte("queue")
+    )
+    turns = (
+        select(
+            queue.c.customer,
+            func.max(queue.c.lease_expires_at).label("last"),
+            # A job whose worker died is not running, and must not hold its customer back.
+            func.count()
+            .filter(queue.c.state == "RUNNING", queue.c.lease_expires_at >= now)
+            .label("running"),
+        )
+        .group_by(queue.c.customer)
+        .subquery("turns")
+    )
+    return (
+        select(Job)
+        .join(queue, queue.c.id == Job.id)
+        .join(turns, turns.c.customer == queue.c.customer)
+        .where(
+            or_(
+                and_(
+                    Job.state == "READY",
+                    or_(Job.not_before.is_(None), Job.not_before <= now),
+                ),
+                and_(Job.state == "RUNNING", Job.lease_expires_at < now),
             )
-            .order_by(running, Job.created_at)
-            .limit(1)
-            .with_for_update(skip_locked=True)
-        ).first()
+        )
+        .order_by(turns.c.running, turns.c.last.nulls_first(), Job.created_at, Job.id)
+        .limit(1)
+        .with_for_update(of=Job, skip_locked=True)
+    )
+
+
+def claim_job(session: Session, worker_id: str, lease: timedelta) -> uuid.UUID | None:
+    """Claim the job whose turn it is, or None. Exhausted jobs are failed on the way.
+
+    Workers choose one after the other. Otherwise two that choose at the same moment would not see
+    each other's choice, and both could serve the same customer while another waits.
+    """
+    while True:
+        # Held until the commit or rollback below, so for the choice only, never for a review.
+        session.execute(CHOOSING)
+        now = utcnow()
+        job = session.scalars(_next_job(now)).first()
         if job is None:
             session.rollback()
             return None
@@ -463,8 +518,7 @@ def _requeue(
         job.state = "DEAD"
         _fail_audit(session, audit.id, reason)
         return
-    job.state = "READY"
-    job.lease_expires_at = None
+    job.state = "READY"  # the lease stays: it shows that this customer had a turn
     job.not_before = at
     audit.status = "QUEUED"
     audit.current_stage = None
