@@ -10,16 +10,20 @@ Who may read a review (``Viewer.readable_audit`` is the only way to load one):
   still belongs to the same customer. Access is re-checked with GitHub every 10 minutes.
 
 Everyone else gets 404, the same as for a review that does not exist.
+
+Both kinds use the operator's worker, so starting one needs an activated workspace. For the sample
+any one the person belongs to will do; reports that already exist stay readable without it.
 """
 
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -198,6 +202,7 @@ def create_audit(
 ) -> AuditOut | JSONResponse:
     if body.fixture_id is not None:
         audit = _fixture_audit(body.fixture_id, auth.user.id)
+        _require_active_workspace(viewer)
     else:
         assert body.repository_id is not None and body.pr_number is not None  # noqa: S101
         audit = _github_audit(viewer, body.repository_id, body.pr_number)
@@ -222,6 +227,44 @@ def _fixture_audit(fixture_id: str, user_id: uuid.UUID) -> Audit:
         head_sha=source.pr.head_sha,
         status="QUEUED",
     )
+
+
+def _require_active_workspace(viewer: Viewer) -> None:
+    """Refuse a sample unless GitHub recently confirmed the person in an activated workspace.
+
+    It says only that there is one. Which one a sample is for is not known, and not chosen here.
+    """
+    confirmed = _last_confirmed(viewer)
+    if confirmed is None or utcnow() - confirmed > REPO_ACCESS_TTL:
+        ensure_fresh(
+            viewer.db,
+            viewer.user_id,
+            viewer.factory,
+            viewer.settings,
+            force=confirmed is not None,
+        )
+        confirmed = _last_confirmed(viewer)
+    if confirmed is None or utcnow() - confirmed > REPO_ACCESS_TTL:
+        raise ProblemError(
+            403,
+            "workspace-not-active",
+            "The sample review needs an activated workspace",
+            detail="The PRISM operator activates each account before its first review.",
+        )
+
+
+def _last_confirmed(viewer: Viewer) -> datetime | None:
+    """When GitHub last confirmed this person as a member of any activated workspace."""
+    value: datetime | None = viewer.db.scalar(
+        select(func.max(WorkspaceMember.confirmed_at))
+        .join(Workspace, Workspace.id == WorkspaceMember.workspace_id)
+        .where(
+            WorkspaceMember.user_id == viewer.user_id,
+            WorkspaceMember.status == "ACTIVE",
+            Workspace.status == "ACTIVE",
+        )
+    )
+    return value
 
 
 def _github_audit(viewer: Viewer, repository_id: uuid.UUID, number: int) -> Audit:

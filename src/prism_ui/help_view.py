@@ -86,7 +86,7 @@ def get_started(client: PrismApi, audits: list[AuditOut]) -> None:
         else:
             st.caption("This server has no GitHub App configured yet.")
     elif not active:
-        st.caption("Until then you can browse pull requests and run the sample review.")
+        st.caption("Until then you can browse pull requests.")
 
 
 def _step(label: str, done: bool, *, waiting: bool = False) -> tuple[str, str, ui.Tone]:
