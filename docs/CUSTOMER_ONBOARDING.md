@@ -35,7 +35,11 @@ Read [what it stores](CUSTOMER_SECURITY_OVERVIEW.md) and [what it misses](EVALUA
 | Remove members, set retention, see activity and billing | | ✓ | ✓ |
 | Change roles, pay, cancel, delete the workspace | | | ✓ |
 
-The first person who signs in as an administrator of the GitHub account becomes the owner.
+**Who is the owner?** The workspace of your personal GitHub account is yours as soon as you sign in.
+An organisation's workspace starts without an owner, because being an administrator of one repository
+says nothing about the organisation. Sign in once, then tell the operator the GitHub name of the
+person who should own it. The operator checks the request and assigns the role. Until then the team
+can review, but nobody can manage members, pay or delete the workspace.
 
 ## Leaving
 

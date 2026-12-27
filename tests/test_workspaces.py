@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from github_fake import FakeGitHub, installation, repo
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from test_github_reviews import (  # noqa: F401  (fixtures)
     ALICE,
@@ -27,6 +27,7 @@ from test_github_reviews import (  # noqa: F401  (fixtures)
     work,
 )
 
+from prism.admin import AdminError, set_role
 from prism.api.main import create_app
 from prism.api.sessions import utcnow
 from prism.api.webhooks import github_signature
@@ -53,10 +54,17 @@ SECRET = "webhook-secret-for-tests"
 
 @pytest.fixture
 def acme(team: Team) -> Team:  # noqa: F811
-    """Alice administers acme/app on GitHub, so she owns the workspace. Bob only reads."""
+    """The operator made Alice owner of the organisation's workspace. Bob only reads."""
     team.be(ALICE, [repo(1001, REPO, admin=True)])
+    make_owner(team, "alice")
     team.be(BOB, [repo(1001, REPO)])
     return team
+
+
+def make_owner(team: Team, person: str, workspace: str = "acme") -> None:  # noqa: F811
+    """What ``prism-admin set-role <workspace> <person> OWNER`` does."""
+    set_role(team.db, workspace, person, "OWNER")
+    team.db.commit()
 
 
 def workspace_id(team: Team, login: str = "acme") -> str:  # noqa: F811
@@ -86,22 +94,70 @@ def member(team: Team, method: str, login: str, **kwargs: Any) -> httpx.Response
 # --- Becoming a member and an owner --------------------------------------------------------------
 
 
-def test_first_github_admin_owns_the_workspace_and_readers_join_as_members(acme: Team) -> None:
-    assert roles(acme) == {"alice": "OWNER", "bob": "MEMBER"}
-
-
-def test_a_reader_who_comes_first_does_not_become_owner(team: Team) -> None:  # noqa: F811
-    team.be(BOB, [repo(1001, REPO, push=True)])
-    assert roles(team) == {"bob": "MEMBER"}
+def test_github_admins_of_an_organisation_join_as_members(team: Team) -> None:  # noqa: F811
+    """Administering one repository says nothing about the organisation it belongs to."""
     team.be(ALICE, [repo(1001, REPO, admin=True)])
-    assert roles(team) == {"bob": "MEMBER", "alice": "OWNER"}
-    team.be(EVE, [repo(1001, REPO, admin=True)])  # a later admin does not take over
-    assert roles(team)["eve"] == "MEMBER"
+    team.be(BOB, [repo(1001, REPO)])
+    team.be(EVE, [repo(1002, "acme/other", admin=True)])
+    for name in ("alice", "bob", "eve", "alice"):  # asking again changes nothing
+        team.back_to(name)
+        assert team.client.get("/api/repositories?refresh=true").status_code == 200
+    assert roles(team) == {"alice": "MEMBER", "bob": "MEMBER", "eve": "MEMBER"}
+
+
+def test_without_an_owner_nobody_can_manage_or_take_the_workspace(
+    team: Team,  # noqa: F811
+) -> None:
+    team.be(BOB, [repo(1001, REPO)])
+    team.be(ALICE, [repo(1001, REPO, admin=True)])
+    ws = f"/api/workspaces/{workspace_id(team)}"
+    refused = [
+        member(team, "PATCH", "alice", json={"role": "OWNER"}),
+        member(team, "PATCH", "alice", json={"role": "ADMIN"}),
+        member(team, "DELETE", "bob"),
+        team.call("PATCH", ws, json={"retention_days": 1}),
+        team.call("DELETE", ws, json={"confirm_login": "acme"}),
+        team.call("POST", f"{ws}/billing/checkout", json={"plan": "team"}),
+    ]
+    assert [r.status_code for r in refused] == [403] * 6
+    assert roles(team) == {"alice": "MEMBER", "bob": "MEMBER"}
+    assert team.start().status_code == 202  # reviews do not need an owner
+
+
+def test_the_operator_names_the_owner_who_then_stays(team: Team) -> None:  # noqa: F811
+    team.be(BOB, [repo(1001, REPO)])
+    with pytest.raises(AdminError):
+        make_owner(team, "alice")  # never signed in
+    team.be(ALICE, [repo(1001, REPO)])  # no GitHub administrator, and need not be
+    make_owner(team, "alice")
+    assert roles(team) == {"alice": "OWNER", "bob": "MEMBER"}
+    team.be(EVE, [repo(1001, REPO, admin=True)])
+    team.back_to("alice")
+    team.client.get("/api/repositories?refresh=true")
+    assert roles(team) == {"alice": "OWNER", "bob": "MEMBER", "eve": "MEMBER"}
+
+
+def test_an_organisation_that_loses_its_owner_waits_for_the_operator(
+    acme: Team,
+) -> None:
+    acme.db.execute(delete(User).where(User.login == "alice"))
+    acme.db.commit()
+    acme.be(EVE, [repo(1001, REPO, admin=True)])
+    assert roles(acme) == {"bob": "MEMBER", "eve": "MEMBER"}
+
+
+def test_the_operator_command_refuses_a_login_that_two_members_carry(acme: Team) -> None:
+    """GitHub gives an abandoned name to somebody else; PRISM learns of it at the next sign-in."""
+    acme.db.execute(update(User).where(User.login == "bob").values(login="Alice"))
+    acme.db.commit()
+    with pytest.raises(AdminError, match="2 active members"):
+        set_role(acme.db, "acme", "alice", "MEMBER")
 
 
 def test_a_person_owns_the_workspace_of_their_own_account(team: Team) -> None:  # noqa: F811
     team.be(ALICE, [])
     team.github.installations = [installation(31, "alice", account_id=1)]  # Alice's GitHub ID
+    team.github.installations[0]["account"]["type"] = "User"
     team.github.repos = {31: [repo(1002, "alice/app")]}  # no admin flag needed
     team.client.get("/api/repositories?refresh=true")
     items = team.client.get("/api/workspaces").json()["items"]
@@ -217,6 +273,7 @@ def test_another_customer_sees_and_changes_nothing(
 
     # Eve is an owner too, of her own workspace.
     acme.be(EVE, [repo(2001, "evil/app", admin=True)], install=99, account="evil")
+    make_owner(acme, "eve", "evil")
     attempts: list[tuple[str, str, dict[str, Any] | None]] = [
         ("GET", f"/api/audits/{audit}", None),
         ("GET", f"/api/audits/{audit}/findings", None),
@@ -304,6 +361,7 @@ def test_activity_shows_this_workspace_without_addresses(acme: Team) -> None:
     assert [(i["action"], i["actor"]) for i in items] == [
         ("member.role", "alice"),
         ("audit.create", "bob"),
+        ("member.role", None),  # by the operator, who has no account
     ]
     assert items[0]["details"] == {"login": "bob", "role": "ADMIN"}
     assert items[1]["details"] == {"repository": REPO, "pr": "7"}
