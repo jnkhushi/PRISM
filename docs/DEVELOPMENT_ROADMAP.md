@@ -71,16 +71,16 @@ gantt
 - UI (Streamlit, D-14): login → installations → repos → open PRs → PR detail (changed files).
 - **Exit:** a user sees only their accessible repos/PRs; authz tests pass.
 
-#### P1 status (updated 2026-12-07)
+#### P1 status (updated 2026-12-28)
 
 | Item | Status | Notes |
 |---|---|---|
-| App JWT + installation token minting (`prism/github/app_auth.py`) | ✅ Done (tested against a mocked GitHub) | Tokens scoped to repo IDs, read-only, fail closed on other permissions. Not yet run against real GitHub. |
+| App JWT + installation token minting (`prism/github/app_auth.py`) | ✅ Done (tested against a mocked GitHub) | Tokens scoped to repo IDs, read-only, fail closed on other permissions. Real GitHub issued read-only tokens for one repository on 2026-12-27. Refusing wrong permissions is tested only against a simulation. |
 | Log scrubber: stateless `ghs_<APP_ID>_<JWT>` tokens and bare JWTs | ✅ Done | Format introduced by GitHub in April 2026 |
 | Identity tables + migration `f76533b05407` | ✅ Done | users, installations, repositories, repo_access. Applied to the dev database. |
 | `repo_access` authorization + negative tests (`prism/api/authz.py`) | ✅ Done | 26 Postgres-backed tests |
-| Register the GitHub App | ⛔ Blocked: needs the GitHub App to be registered | Read-only permissions (D-04) |
-| User sign-in (OAuth + PKCE), sessions, CSRF, `/api/me`, sign-out | ✅ Done (tested against a simulated GitHub) | Migration `8d432233f12c`: sessions, github_user_tokens (AES-256-GCM), oauth_login_states, audit_log. Live API checked: `/api/me` 401, login 503 until the App is registered. |
+| Register the GitHub App | 🟡 Development App registered; production App not registered | Read-only permissions (D-04) |
+| User sign-in (OAuth + PKCE), sessions, CSRF, `/api/me`, sign-out | ✅ Done (tested against a simulated GitHub) | Migration `8d432233f12c`: sessions, github_user_tokens (AES-256-GCM), oauth_login_states, audit_log. Live API checked: `/api/me` 401, login 503 until sign-in is configured. Never run against real GitHub. |
 | GitHub user-token refresh (8 h expiry) | ✅ Done (simulated GitHub) | Row locked during refresh because GitHub refresh tokens are single use; any failure → `401 reauth-required` |
 | GitHub read client (`prism/github/rest.py`) | ✅ Done (simulated GitHub) | Pagination limited to the API host; strict repo-name and SHA validation; rate limits mapped |
 | Access sync + `/api/installations`, `/api/repositories`, `/api/repositories/{id}/pulls[/{number}]` | ✅ Done (simulated GitHub) | Revoked repos removed on sync; stale cache re-checked; every denial is 404; PR scope assessment (NFR-PERF-3, FR-PR-3) |
@@ -108,7 +108,7 @@ Built as the deterministic review slice (decisions D1–D4). Details: `docs/CURR
 | `prism-scanners` image + isolated runner | ✅ Done | Pinned base digest, hash-pinned Bandit, checksummed Opengrep and Gitleaks; all isolation flags; a test runs the real image |
 | Adapters: Bandit, Opengrep (PRISM-owned rules), Gitleaks | ✅ Done | Schema-validated; failures make the review partial |
 | OSV-Scanner | ⏳ Deferred (D2) | |
-| Safe fetch from GitHub | 🟡 Built 2026-12-14, unproven with a real App | Changed files by object ID instead of a tarball |
+| Safe fetch from GitHub | 🟡 Built 2026-12-14; read one small pull request through the development App. No complete review yet | Changed files by object ID instead of a tarball |
 | Base-vs-head "introduced" | 🟡 Partial | Uses added lines; the base is not scanned separately |
 
 ### P3 — DiffMap, findings model, report (2–3 weeks)

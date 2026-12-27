@@ -1,17 +1,17 @@
 # Connecting PRISM to real GitHub
 
-Updated 2026-12-24. How to register PRISM's GitHub App, what it needs, and how to prove the
+Updated 2026-12-28. How to register PRISM's GitHub App, what it needs, and how to prove the
 connection step by step. GitHub's rules below were checked against docs.github.com on 2026-12-19 and 2026-12-24.
 
 ## Where things stand
 
 | Part | Built | Proven against real GitHub |
 |---|---|---|
-| App sign-in token (JWT signed with the App's key) | Yes | No |
-| Read-only token for one repository, refused if GitHub grants anything else | Yes | No |
+| App sign-in token (JWT signed with the App's key) | Yes | **Once**, 2026-12-27, development App |
+| Read-only token for one repository, refused if GitHub grants anything else | Yes | **Once**, for a correct token. Refusing a wrong one is tested only against the simulation |
 | User sign-in (OAuth web flow with PKCE, expiring tokens, single-use refresh) | Yes | No |
-| Listing installations, repositories and open pull requests | Yes | No |
-| Fetching a pull request's changed files by Git object ID | Yes | **Once**, on a public Flask pull request, without sign-in or an App |
+| Listing installations, repositories and open pull requests | Yes | **Partly, once**: as the App. Listing them for a signed-in person is unproven |
+| Fetching a pull request's changed files by Git object ID | Yes | **Twice**: a public Flask pull request without an App, and one small Python file in a private repository through the development App |
 | Webhooks (uninstall, removed repositories, authorization revoked) | Yes | No |
 | Sessions, access checks, reviews, reports | Yes, stored in Postgres | No |
 
@@ -21,9 +21,9 @@ PRISM agree in practice.
 
 ## Two Apps, not one
 
-Register a **development App** now and a separate **production App** when a server exists. The
-development App points at this computer and can only be installed on the owner's account. The
-production App needs a public HTTPS address and is set up in [RUNBOOK.md](RUNBOOK.md) §1.
+Use a **development App** for testing and a separate **production App** when a server exists. PRISM's
+development App is registered; its production App is not. The development App points at this computer
+and should be installable only on the owner's account. The production App needs a public HTTPS address and is set up in [RUNBOOK.md](RUNBOOK.md) §1.
 
 ## Registering the development App
 
@@ -82,7 +82,7 @@ Each stage proves more, and only the last two need a database.
 | Stage | Proves | Needs | State |
 |---|---|---|---|
 | 1. Tests without Docker or Postgres | The GitHub client, sign-in rules, key formats, the screens | Nothing shared | **Available** |
-| 2. `prism-github-check` | The real App: its key, permissions, installation, the private repository, the pull request, fetching its files; optionally a real sign-in | The App and `.env` values. No Docker, no database | **Built**, tested against the simulation. Not yet run against the real GitHub |
+| 2. `prism-github-check` | The real App: its key, permissions, installation, the private repository, the pull request, fetching its files; optionally a real sign-in | The App and `.env` values. No Docker, no database | **Built**, tested against the simulation. **Run once** against real GitHub on 2026-12-27, without `--sign-in`; no step failed. Recorded by hand, not by CI |
 | 3. Full local run | Sign-in, sessions, access checks, a stored review with real scanners | A Postgres database and Docker for PRISM alone | Waiting for permission to use a database and Docker |
 | 4. Production | Webhooks, HTTPS, the production App | A server and a domain | Not started |
 
@@ -179,5 +179,6 @@ warning does not change the exit code, so read them.
 - Whether the callback may be plain `http` on `127.0.0.1`. GitHub documents such addresses for OAuth
   apps, and does not mention them for GitHub Apps. `--sign-in` answers this.
 - Whether GitHub's real answers match the simulation in every field PRISM reads. Stage 2
-  shows differences one step at a time.
+  shows differences one step at a time. They did match for one small pull request. Renamed, deleted,
+  binary and large files are unproven, and so is sign-in.
 - Rate limits during repository listing for accounts with many repositories.
