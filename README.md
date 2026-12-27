@@ -6,7 +6,7 @@
 
 - **Live demo:** <https://prism-jnkhushi.streamlit.app/>. Run a real review of a labelled sample pull request; see the [walkthrough](#demo-walkthrough).
 - **Repository:** <https://github.com/jnkhushi/PRISM>
-- **Status:** the deterministic review works end to end: Docker-isolated scanners, evidence checks, deduplication, rule-based verdicts and JSON/Markdown reports. Reviews of GitHub pull requests are built and tested against a **simulated** GitHub; they have not run with a real GitHub App, because none is registered. There are no LLM agents, and nothing is hosted except the demo. See [Current status](#current-status).
+- **Status:** the deterministic review works end to end: Docker-isolated scanners, evidence checks, deduplication, rule-based verdicts and JSON/Markdown reports. Reviews of GitHub pull requests are built and tested against a **simulated** GitHub. No person has signed in through real GitHub, and no complete review has run there. On 2026-12-27 a development GitHub App passed one read-only connection check. There is no production App. There are no LLM agents, and nothing is hosted except the demo. See [Current status](#current-status).
 
 ![PRISM landing page in demo mode](docs/screenshots/01-landing.jpg)
 
@@ -27,7 +27,7 @@ PRISM treats every model output as a *proposal*, never a verdict:
 
 A review runs in a fixed order with plain Python orchestration (`src/prism/review/pipeline.py`). Each stage records events that the UI shows as progress.
 
-1. **Intake** *(working; GitHub part not yet proven with a real App)*: the pull request is pinned to an exact head, and only the files it changes are fetched. For fixtures this is a content hash of the tree (shown as the "head"), not a Git SHA.
+1. **Intake** *(working; reading a real pull request through a development App was tried once, outside a review)*: the pull request is pinned to an exact head, and only the files it changes are fetched. For fixtures this is a content hash of the tree (shown as the "head"), not a Git SHA.
 2. **Manifest** *(working)*: changed files, unified diffs, added-line numbers, size limits (50 files / 3,000 changed lines) and exclusions (binary, too large, symlinks).
 3. **Scanners** *(working: Bandit, Opengrep, Gitleaks; OSV-Scanner planned)*: one Docker container with the network disabled, a read-only source mount, all capabilities dropped, a non-root user and CPU, memory, process and time limits. PR code is never executed and no dependencies are installed.
 4. **Output validation** *(working)*: every tool's JSON is schema-checked. Truncated, malformed or unsafe output (paths outside the tree, unredacted secrets) marks that scanner as failed and the review as **partial**; it is never silently dropped. If no scanner finishes, the review **fails** and there is no report.
@@ -74,7 +74,7 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 
 | Area | Notes |
 |---|---|
-| GitHub sign-in (OAuth + PKCE), sessions, CSRF, audit log | Tested against a simulated GitHub. It has not run against real GitHub yet because the GitHub App is not registered. |
+| GitHub sign-in (OAuth + PKCE), sessions, CSRF, audit log | Tested against a simulated GitHub. Sign-in has not run against real GitHub yet. |
 | Repository access sync and authorisation | Every denial is a 404. Tests run against Postgres. |
 | Repositories, open pull requests and PR detail with an audit-scope assessment | API and UI |
 | Review engine (`src/prism/review`) | Intake, manifest, Docker-isolated scanners, output validation, evidence check, deduplication, deterministic verdicts, JSON/Markdown reports |
@@ -219,7 +219,7 @@ The full service path is API, then queue, then worker. Run the worker next to th
 uv run prism-worker               # add --once to process waiting jobs and exit
 ```
 
-Starting a review through the API needs a signed-in user, so it needs the GitHub App. Until it is registered, the path is exercised by integration tests against Postgres and a simulated GitHub (`tests/test_github_reviews.py`). A new workspace must be activated once: `uv run prism-admin activate <github-account>`.
+Starting a review through the API needs a signed-in user, so it needs the GitHub App. The complete path has been exercised only by integration tests against Postgres and a simulated GitHub (`tests/test_github_reviews.py`). A new workspace must be activated once, also for the sample review: `uv run prism-admin activate <github-account>`.
 
 Once the App is registered, `uv run prism-github-check --repo owner/name` checks it against the real GitHub, without a database or Docker: [docs/GITHUB_APP_SETUP.md](docs/GITHUB_APP_SETUP.md).
 
@@ -303,7 +303,7 @@ Details are in [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Known limitations
 
-- **Sign-in and reviews have never run with a real GitHub App,** because none is registered. They are tested against a simulated GitHub.
+- **Sign-in and complete reviews have never run against real GitHub.** They are tested against a simulated GitHub. One check on 2026-12-27 read one small pull request in a private test repository through a development App. This does not show that PRISM is ready for production.
 - **Scanners see only the files a pull request changes,** so a problem that depends on an unchanged file can be missed.
 - **`assert` notes in test files are dropped,** and each report says how many.
 - **The live site is a demo.** Its repositories are fictional. Its sample review runs the real engine, but replays the scanner step from a recorded run. It holds no secrets and makes no GitHub or API calls.

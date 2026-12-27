@@ -1,6 +1,6 @@
 # Runbook: running PRISM for a customer
 
-Updated 2026-12-15. For the person operating PRISM on one Linux server.
+Updated 2026-12-28. For the person operating PRISM on one Linux server.
 
 **What has been rehearsed:** the whole stack in this guide, on the maintainer's Windows machine
 with Docker Desktop, throwaway keys and a self-signed certificate. That included a sample review,
@@ -85,7 +85,7 @@ Set it up for a dedicated account with Docker's rootless guide. Then:
 docker compose … run --rm migrate prism-admin workspaces                 # list
 docker compose … run --rm migrate prism-admin activate acme --daily-limit 20 --retention-days 90
 docker compose … run --rm migrate prism-admin set-plan acme team --until 2027-03-31
-docker compose … run --rm migrate prism-admin set-role acme alice OWNER   # when the owner is gone
+docker compose … run --rm migrate prism-admin set-role acme alice OWNER   # an organisation's first owner, or when the owner is gone
 docker compose … run --rm migrate prism-admin suspend acme               # stop new reviews
 docker compose … run --rm migrate prism-admin metrics --days 30 --workspace acme
 docker compose … run --rm migrate prism-admin delete-workspace acme --yes # permanent
@@ -94,8 +94,12 @@ docker compose … run --rm migrate prism-admin delete-workspace acme --yes # pe
 Operator commands run in the `migrate` service because only it signs in to the database as the
 owner. Plans and payments: [BILLING.md](BILLING.md).
 
-A workspace appears the first time someone from that GitHub account signs in. It can browse but
-not start reviews until you activate it.
+A workspace appears when the App is installed and someone who can reach that installation signs in or
+refreshes. Its members can browse, but cannot start reviews, including the sample, until you
+activate it.
+
+An organisation's workspace has no owner until you name one with `set-role`. Check first that the
+person speaks for the organisation: PRISM cannot. They must have signed in and be an active member.
 
 **Offboarding:** offer the export (Settings → Prepare export), ask the customer to uninstall the
 App, run `delete-workspace`, then confirm in writing. Say that backups keep the deleted data
@@ -163,7 +167,7 @@ Use any outside uptime service on these three addresses, every few minutes:
 |---|---|
 | `/api/health` | The server, Caddy or the API is down |
 | `/api/health/ready` | The database is down |
-| `/api/health/worker` | `no-worker`: nothing is running reviews. `queue-stuck`: one has waited over 30 minutes |
+| `/api/health/worker` | `no-worker`: nothing is running reviews. `queue-stuck`: one has waited over 30 minutes. `scanners-failing`: no scanner worked in the latest review that reached scanning |
 
 `prism-admin check` gives the same and more in one list, and exits with 1 if anything needs you.
 

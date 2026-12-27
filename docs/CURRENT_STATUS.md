@@ -1,6 +1,6 @@
 # Current status
 
-Updated 2026-12-15. This page records what is built, what is partial, and where the code
+Updated 2026-12-28. This page records what is built, what is partial, and where the code
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
 
@@ -21,12 +21,14 @@ The right-hand column says what has not been proven.
 
 ## Milestone: reviews of GitHub pull requests (2026-12-14)
 
-Work log with evidence: [EXECUTION_LOG.md](EXECUTION_LOG.md). **PRISM has still never signed in to,
-or been installed on, the real GitHub**, because no GitHub App is registered.
+Work log with evidence: [EXECUTION_LOG.md](EXECUTION_LOG.md). On 2026-12-27 a
+development GitHub App was registered and installed on the maintainer's account, and one check read a
+small pull request in a private test repository. That check was run by hand, not by CI. **User
+sign-in, webhooks and complete reviews are unproven on real GitHub, and there is no production App.**
 
 | Area | Built | Proven by |
 |---|---|---|
-| Review of a GitHub pull request | Request, access check, pinned commit, short-lived token for one repository, changed files fetched by object ID, same engine | Tests against a simulated GitHub. The fetch code and scanners also ran once on a real public pull request, without sign-in. |
+| Review of a GitHub pull request | Request, access check, pinned commit, short-lived token for one repository, changed files fetched by object ID, same engine | Tests against a simulated GitHub. The fetch code and scanners also ran once on a real public pull request, without sign-in. On 2026-12-27 the fetch code also read one small pull request in a private test repository through the development App. |
 | Workspaces | One per GitHub account; GitHub repository access is membership; new ones wait for activation | Isolation tests on every review endpoint |
 | Limits | Daily reviews per workspace, request rates, one running review per commit, fair queue | Tests with Postgres |
 | Data control | Cancel, delete, export, disconnect, delete account, retention clean-up | Tests and a browser check |
@@ -52,7 +54,7 @@ involved anywhere (O3 is still pending).
 | D1 Cloud demo | Community Cloud runs the real engine in the visitor's session. Only the scanner step is replayed, from a run recorded with the real scanner image on the same fixture. The replay refuses if the fixture content differs. The UI and reports say so. |
 | D2 Scanners | Bandit, Opengrep with PRISM-owned rules, and Gitleaks, in one pinned Docker image. OSV-Scanner is deferred. Build-time downloads are pinned and checksummed. |
 | D3 Verdicts | Evidence fails → REJECTED, except HIGH+ → NEEDS_REVIEW (never dropped). Gitleaks secret on an added line with valid evidence → CONFIRMED. Other valid HIGH+ → NEEDS_REVIEW. Otherwise → INCONCLUSIVE. Repository text never affects a verdict. |
-| D4 API scope | Fixture reviews are open to any signed-in user and readable only by the requester. They carry `source = FIXTURE` everywhere. GitHub PR reviews were added on 2026-12-14 (see above). |
+| D4 API scope | Fixture reviews were approved for any signed-in user. Since 2026-12-28, starting one needs membership of an activated workspace. They are readable only by the requester. They carry `source = FIXTURE` everywhere. GitHub PR reviews were added on 2026-12-14 (see above). |
 
 ### What runs
 
@@ -94,7 +96,7 @@ Image `prism-scanners:0.3.0`:
 | Endpoint | Notes |
 |---|---|
 | `GET /api/fixtures`, `GET /api/fixtures/{id}` | The fixture with its diff |
-| `POST /api/audits` `{"fixture_id": ...}` | CSRF required; unknown fields rejected; 202 for a new review, 200 with the existing one while it is still running; written to the audit log |
+| `POST /api/audits` `{"fixture_id": ...}` | CSRF required; unknown fields rejected; 202 for a new review, 200 with the existing one while it is still running; 403 `workspace-not-active` unless GitHub confirmed the person in an activated workspace within the last 10 minutes (PRISM asks GitHub again when needed); written to the audit log |
 | `GET /api/audits`, `GET /api/audits/{id}` | Own reviews only; status, stages (from events), scanners, counts, coverage |
 | `GET /api/audits/{id}/findings` | Findings with evidence, sources, reason, rule trace |
 | `GET /api/audits/{id}/report.json`, `.../report.md` | Downloads; 409 before the review finishes |
@@ -129,8 +131,9 @@ Measured results on synthetic examples, with their limits, are in
 
 ## Still blocked or not built
 
-- **GitHub App registration** (needs the maintainer's GitHub account). The code for sign-in and reviews is built; nothing can prove it against real GitHub until then. `prism-github-check` is ready for that
-  first contact ([GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
+- **Proof against real GitHub.** The development App's read-only connection was checked once. Sign-in, a
+  complete stored review and webhooks are unproven, and no production App exists
+  ([GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
 - **O3** (sending code to an LLM provider). It blocks Phases 4–6 agents.
 - **Self-hosted deployment** (no VM yet). The containers and runbook are ready and were rehearsed locally.
 - OSV-Scanner, base-commit scanning, full DiffMap and AST context, triage, a connected AI verifier and evaluation on real pull requests.
