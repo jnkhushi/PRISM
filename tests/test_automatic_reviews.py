@@ -6,15 +6,17 @@ and the queueing as the worker's, as in production.
 
 # ruff: noqa: F811  (fixtures are imported, then named as arguments)
 
+import threading
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
 import pytest
-from github_fake import SHA_A, SHA_B, pull, repo
+from github_fake import SHA_A, SHA_B, FakeGitHub, pull, repo
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
@@ -36,6 +38,7 @@ from test_queue_fairness import Committed, committed  # noqa: F401
 from test_workspaces import acme, hook, make_owner, user_id, workspace_id  # noqa: F401  (fixtures)
 
 from prism.automatic import note_pull_update
+from prism.core.config import Settings
 from prism.db.access import act_as_nobody, act_as_user
 from prism.db.models import (
     Audit,
@@ -805,6 +808,245 @@ def test_an_outage_does_not_use_up_the_tries_for_other_errors(
     let_pass(auto, clock, work, timedelta(hours=1), timedelta(minutes=1))
     assert outcome(auto.db) == "github-error"
     assert tries(auto) - before == automatic.MAX_ATTEMPTS
+
+
+# --- One customer's trouble is not another's -----------------------------------------------------
+
+BEFORE_ACME, AFTER_ACME = uuid.UUID(int=1), uuid.UUID(int=2**128 - 1)
+
+
+def newcomer(team: Team, number: int, workspace: uuid.UUID | None = None) -> None:
+    """Another customer with automatic reviews on. GitHub's numbers for it are all ``number``."""
+    name = f"customer{number}"
+    customer = Workspace(
+        id=workspace or uuid.uuid4(), github_account_id=number, login=name, status="ACTIVE"
+    )
+    team.db.add(customer)
+    team.db.flush()
+    installation = Installation(
+        workspace_id=customer.id,
+        github_installation_id=number,
+        account_login=name,
+        account_type="Organization",
+        permissions={},
+    )
+    team.db.add(installation)
+    team.db.flush()
+    team.db.add(
+        Repository(
+            installation_id=installation.id,
+            github_repo_id=number,
+            full_name=f"{name}/app",
+            private=True,
+            default_branch="main",
+            auto_review_workspace_id=customer.id,
+        )
+    )
+    team.db.execute(update(Workspace).values(daily_review_limit=1000, monthly_review_limit=1000))
+    team.db.commit()
+    team.github.repos[number] = [repo(number, f"{name}/app")]
+
+
+def note_for(team: Team, clock: Clock, customer: int, *numbers: int) -> None:
+    for number in numbers:
+        path = f"customer{customer}/app"
+        team.github.add_pull(path, number, {"app.py": "import subprocess\n"}, HEAD, title="A")
+        assert note_pull_update(team.db, customer, customer, number, clock.now)
+    team.db.commit()
+
+
+def token_of(customer: int) -> str:
+    return f"/app/installations/{customer}/access_tokens"
+
+
+def queued(team: Team, customer: int) -> int:
+    team.db.expire_all()
+    wanted = select(func.count()).select_from(Audit)
+    return team.db.scalar(wanted.where(Audit.repository == f"customer{customer}/app")) or 0
+
+
+Rounds = Callable[..., None]
+
+
+@pytest.fixture
+def rounds(auto: Team, work: Work, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> Rounds:
+    """The worker looks, time after time, and queues reviews without doing any."""
+    monkeypatch.setattr("prism.github.rest.RETRY_WAITS", ())
+
+    def run(minutes: float, step: timedelta = timedelta(seconds=30)) -> None:
+        end = clock.now + timedelta(minutes=minutes)
+        while clock.now < end:
+            clock.now += step
+            queue_only(auto, monkeypatch, work)
+
+    return run
+
+
+@pytest.mark.parametrize("workspace", [BEFORE_ACME, AFTER_ACME])
+def test_one_customers_failing_pull_requests_do_not_delay_another(
+    auto: Team, clock: Clock, rounds: Rounds, workspace: uuid.UUID
+) -> None:
+    newcomer(auto, 501, workspace)
+    for number in range(1, 21):  # GitHub answers, only not about these
+        auto.github.overrides[f"/repos/{REPO}/pulls/{number}"] = httpx.Response(503)
+        note(auto, clock, number)
+    rounds(5)
+    for number in range(1, 7):
+        before = tries(auto)
+        note_for(auto, clock, 501, number)
+        rounds(3)  # two of them are the usual wait for another push
+        assert queued(auto, 501) == number
+        assert tries(auto) - before <= 4  # the other one's trouble costs a try a minute
+        rounds(4)
+    # The failing ones had their turns, too, and all of them equally often.
+    asked = [r.url.path for r in auto.github.requests]
+    turns = [asked.count(f"/repos/{REPO}/pulls/{number}") for number in range(1, 21)]
+    assert min(turns) >= 1 and max(turns) - min(turns) <= 1
+    # GitHub answers again.
+    auto.github.overrides.clear()
+    for number in range(1, 21):
+        auto.github.pull_details[(REPO, number)] = {
+            **auto.github.pull_details[(REPO, 7)],
+            "number": number,
+        }
+    rounds(16)
+    assert len(reviews(auto.db)) == 6 + 20
+
+
+@pytest.mark.parametrize("workspace", [BEFORE_ACME, AFTER_ACME])
+def test_several_failing_customers_do_not_shut_out_a_healthy_one(
+    auto: Team, clock: Clock, rounds: Rounds, workspace: uuid.UUID
+) -> None:
+    """It looks like an outage, so everyone is slowed down, but each gets a turn."""
+    newcomer(auto, 501, workspace)
+    for customer in range(601, 607):
+        newcomer(auto, customer)
+        auto.github.overrides[token_of(customer)] = httpx.Response(503)
+        note_for(auto, clock, customer, *range(1, 16))
+    rounds(5)
+    for number in range(1, 5):
+        note_for(auto, clock, 501, number)
+        rounds(2 + 6 / automatic.OUTAGE_SIGNS + 2)
+        assert queued(auto, 501) == number
+
+
+def test_an_outage_for_all_customers_is_no_storm_and_all_resume(
+    auto: Team, clock: Clock, rounds: Rounds
+) -> None:
+    customers = range(601, 613)
+    for customer in customers:
+        newcomer(auto, customer)
+        auto.github.overrides[token_of(customer)] = httpx.Response(503)
+        note_for(auto, clock, customer, 1, 2, 3)
+
+    def asked() -> list[str]:
+        return [r.url.path for r in auto.github.requests if r.url.path.endswith("access_tokens")]
+
+    before = len(asked())
+    rounds(32, timedelta(seconds=10))
+    during = asked()[before:]
+    # For all twelve together, however many customers and pull requests wait.
+    assert 24 * automatic.OUTAGE_SIGNS <= len(during) <= 31 * automatic.OUTAGE_SIGNS
+    turns = [during.count(token_of(customer)) for customer in customers]
+    assert max(turns) - min(turns) <= 1
+    assert auto.db.scalar(select(func.count()).select_from(Audit)) == 0
+    auto.github.overrides.clear()
+    rounds(16)
+    assert [queued(auto, customer) for customer in customers] == [3] * 12
+    assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 36
+
+
+@pytest.mark.parametrize("workspace", [BEFORE_ACME, AFTER_ACME])
+def test_a_rate_limit_of_one_customer_does_not_delay_another(
+    auto: Team, clock: Clock, rounds: Rounds, workspace: uuid.UUID
+) -> None:
+    newcomer(auto, 501, workspace)
+    auto.github.overrides[TOKEN] = httpx.Response(429, headers={"retry-after": "3600"})
+    for number in range(1, 16):
+        note(auto, clock, number)
+    rounds(12)
+    assert tries(auto) == 15
+    for number in (1, 2, 3):
+        note_for(auto, clock, 501, number)
+        rounds(3)
+        assert queued(auto, 501) == number
+    rounds(30, timedelta(minutes=2))  # the hour is not over yet
+    assert tries(auto) == 15
+
+
+def test_a_worker_that_was_overtaken_neither_reviews_nor_charges_again(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    clock: Clock,
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GitHub answers the first worker so late that a second one took the pull request over."""
+    hook("pull_request", changed())
+    real = automatic._ask_github
+    second: list[int] = []
+
+    def slow(*args: Any) -> Any:
+        found = real(*args)
+        with monkeypatch.context() as patch:
+            patch.setattr(automatic, "_ask_github", real)
+            clock.now += automatic.HOLD + timedelta(seconds=1)
+            second.append(automatic.start_due_reviews(factory, auto.settings, args_http))
+        return found
+
+    def args_http() -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(auto.github.handler))
+
+    monkeypatch.setattr(automatic, "_ask_github", slow)
+    clock.now += timedelta(minutes=3)
+    queue_only(auto, monkeypatch, work)
+    assert second == [1]
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
+    assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 1
+    assert auto.db.scalar(select(Workspace.usage_count)) == 1
+
+
+def test_workers_at_the_same_time_review_and_charge_each_commit_once(
+    committed: Committed,  # noqa: F811
+    auth_settings: Settings,  # noqa: F811
+) -> None:
+    """Several connections, so it needs real Postgres."""
+    queue, github = committed.queue, FakeGitHub()
+    for name in "ab":
+        customer = queue.customer(name)
+        customer.auto_review_workspace_id = queue.workspace(customer)
+        number = customer.github_repo_id
+        github.repos[number] = [repo(number, customer.full_name)]
+        for pr in (1, 2, 3):
+            github.add_pull(customer.full_name, pr, {"app.py": ""}, HEAD, title="A")
+    queue.db.commit()
+    workers = 4
+    together = threading.Barrier(workers)
+
+    def look(_: int) -> None:
+        for _round in range(6):
+            together.wait(timeout=30)
+            automatic.start_due_reviews(
+                sessionmaker(committed.engine, expire_on_commit=False),
+                auth_settings,
+                lambda: httpx.Client(transport=httpx.MockTransport(github.handler)),
+            )
+
+    for _event in range(2):  # the second time, everything is reviewed already
+        for number in github.repos:
+            for pr in (1, 2, 3):
+                past = automatic.utcnow() - timedelta(minutes=5)
+                assert note_pull_update(queue.db, number, number, pr, past)
+        queue.db.commit()
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(look, range(workers), timeout=120))
+        queue.db.expire_all()
+        assert queue.db.scalars(select(PullUpdate.due_at)).all() == [None] * 6
+        for counted in (Audit, Job, UsageRecord):
+            assert queue.db.scalar(select(func.count()).select_from(counted)) == 6
+        assert queue.db.scalars(select(Workspace.usage_count)).all() == [3, 3]
+        queue.db.commit()
 
 
 def test_a_rate_limit_does_not_use_up_a_try(auto: Team, hook: Hook, work: Work) -> None:

@@ -53,6 +53,8 @@ GIVE_UP_AFTER = timedelta(hours=6)  # of rate limits
 # An outage is nobody's fault here and ends by itself. As long as GitHub keeps missed webhooks.
 OUTAGE_GIVE_UP_AFTER = timedelta(days=3)
 LONGEST_RETRY_DELAY = timedelta(minutes=15)
+# So many customers in a row without an answer, and GitHub itself is the problem.
+OUTAGE_SIGNS = 3
 MAX_PER_ROUND = 20
 
 QUEUED = "queued"
@@ -83,21 +85,28 @@ def start_due_reviews(
 ) -> int:
     """Handle one waiting pull request of each customer. Returns how many are settled.
 
-    One each, so that a customer with hundreds of them does not keep the others waiting.
+    One each, so that a customer with hundreds of them does not keep the others waiting. Nor does
+    one for whose pull requests GitHub gives no answer: that delays only their own.
     ``alive`` is called before each one and says whether to go on.
     """
     if not settings.github_app_ready:
         return 0
     with factory() as session:
         keys = _due(session, utcnow())
-    settled = 0
+    settled = unanswered = 0
     for key in keys:
         if not alive():
             break
         try:
             settled += _handle(factory, settings, http_factory, key)
+            unanswered = 0
         except _Later:
-            break  # GitHub does not answer at all; each of the others would wait for it too
+            unanswered += 1
+            if unanswered == OUTAGE_SIGNS:
+                with factory() as session:
+                    _hold_back(session)
+                    session.commit()
+                break  # each of the others would wait for GitHub, too
         except OperationalError:
             raise  # the database is away, which the worker's main loop handles
         except Exception as exc:
@@ -184,7 +193,7 @@ def _handle(
         if problem is not None:
             done = _try_again(update, problem, before)
             if problem.unreachable:
-                _hold_back(session)
+                _hold_back(session, update.workspace_id)
             session.commit()
             if problem.unreachable:
                 raise problem
@@ -216,7 +225,8 @@ def _try_again(update: PullUpdate, problem: _Later, before: str | None) -> bool:
         at = now + min(waited, LONGEST_RETRY_DELAY)
     elif problem.at is not None:
         update.attempts -= 1
-        # The hours of an outage do not count against the rate limit that may follow it.
+        # The hours of an outage do not count against the first rate limit after it. If another
+        # follows that one, they do.
         give_up = waited > (OUTAGE_GIVE_UP_AFTER if before == UNREACHABLE else GIVE_UP_AFTER)
         update.outcome = RATE_LIMITED
         at = problem.at
@@ -231,16 +241,20 @@ def _try_again(update: PullUpdate, problem: _Later, before: str | None) -> bool:
     return False
 
 
-def _hold_back(session: Session) -> None:
-    """GitHub is away: a worker asks once a minute, however many pull requests wait.
+def _hold_back(session: Session, workspace_id: uuid.UUID | None = None) -> None:
+    """Let the pull requests of one customer, or of all, wait a minute before the next is tried.
 
-    Rows that others have locked are left alone, so this waits for nobody.
+    They keep their order, and whoever was just tried comes last. With one time for all, the same
+    ones could be tried first every time and the others never. Rows that others have locked are
+    left alone, so this waits for nobody.
     """
-    soon = utcnow() + RETRY_DELAY
-    for update in session.scalars(
-        select(PullUpdate).where(PullUpdate.due_at < soon).with_for_update(skip_locked=True)
-    ):
-        update.due_at = soon
+    # A second later than the row just tried, and for all, another one later than its customer's.
+    soon = utcnow() + RETRY_DELAY + timedelta(seconds=2 if workspace_id is None else 1)
+    waiting = select(PullUpdate).where(PullUpdate.due_at < soon).order_by(PullUpdate.due_at)
+    if workspace_id is not None:
+        waiting = waiting.where(PullUpdate.workspace_id == workspace_id)
+    for place, update in enumerate(session.scalars(waiting.with_for_update(skip_locked=True))):
+        update.due_at = soon + timedelta(microseconds=place)
 
 
 class _Target:
