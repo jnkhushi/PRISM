@@ -182,7 +182,9 @@ def sync_user_access(
             if permission is not None:
                 readable.append((gh_repo, permission))
         # GitHub can list an organisation to people who read none of its repositories here.
-        may_own = gh_install.account_id == github_user_id or any(p == "admin" for _, p in readable)
+        # Only a person's own account is theirs. Being administrator of a repository says nothing
+        # about the organisation, whose owner is named with ``prism-admin set-role``.
+        may_own = gh_install.account_type == "User" and gh_install.account_id == github_user_id
         if not readable or not join(db, workspace_id, user_id, now, may_own=may_own):
             continue
 

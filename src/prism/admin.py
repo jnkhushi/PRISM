@@ -8,7 +8,7 @@ the database password. Commands that change something are written to the audit l
     prism-admin set-plan acme team --until 2027-03-31    record an agreement paid by invoice
     prism-admin end-plan acme                 back to the evaluation allowance
     prism-admin record-invoice acme INV-1 4900 USD --status PAID
-    prism-admin set-role acme alice OWNER     when the owner is gone
+    prism-admin set-role acme alice OWNER     name an organisation's owner, or replace one
     prism-admin suspend acme                  stop new and waiting reviews
     prism-admin delete-workspace acme --yes   erase a customer and all their reviews
     prism-admin metrics --days 30             what happened, for pilot reviews
@@ -199,7 +199,7 @@ def record_invoice(
 def set_role(db: Session, login: str, person: str, role: str) -> None:
     workspace = _find(db, login)
     lock_workspace(db, workspace.id)
-    member = db.scalars(
+    found = db.scalars(
         select(WorkspaceMember)
         .join(User, User.id == WorkspaceMember.user_id)
         .where(
@@ -207,10 +207,15 @@ def set_role(db: Session, login: str, person: str, role: str) -> None:
             WorkspaceMember.status == "ACTIVE",
             func.lower(User.login) == person.lower(),
         )
-    ).first()
-    if member is None:
+    ).all()
+    if not found:
         raise AdminError(f"{person!r} is not an active member; they must sign in first")
-    member.role = role
+    if len(found) > 1:
+        # GitHub gave a name to somebody else after its first holder changed theirs.
+        raise AdminError(
+            f"{len(found)} active members are named {person!r}; each must sign in again first"
+        )
+    found[0].role = role
     _record(db, "member.role", workspace, login=person, role=role)
 
 

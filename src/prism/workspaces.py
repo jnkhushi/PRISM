@@ -62,8 +62,9 @@ def join(
 ) -> bool:
     """Record that GitHub lets this person into the workspace. False if they were removed.
 
-    ``may_own``: a workspace without an owner goes to the first person who has admin rights
-    over it on GitHub. Nobody else ever becomes one without an owner's decision.
+    ``may_own``: the workspace is for this person's own GitHub account, so it is theirs unless it
+    has an owner. Nobody else becomes one without a decision by the operator or an owner: an
+    organisation's workspace has no owner until ``prism-admin set-role`` names one.
     """
     db.execute(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
     claim = may_own and owner_count(db, workspace_id) == 0
