@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from prism.review import report
-from prism.review.pipeline import run_review
+from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.scanners import (
     DEFAULT_IMAGE,
     RECORDING_PATH,
@@ -48,9 +48,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     runner: ScannerRunner = docker if args.scanner == "docker" else RecordedScannerRunner()
-    result = run_review(
-        source, runner, on_event=lambda e: print(f"{e.stage.value:<14}{e.state:<8}{e.detail}")
-    )
+    try:
+        result = run_review(
+            source, runner, on_event=lambda e: print(f"{e.stage.value:<14}{e.state:<8}{e.detail}")
+        )
+    except ScannersFailedError as exc:
+        print(f"\nFAILED: {exc}")
+        for run in exc.runs:
+            print(f"  {run.tool}: {run.status.value} ({run.error})")
+        return 1
     print()
     for f in result.findings:
         print(

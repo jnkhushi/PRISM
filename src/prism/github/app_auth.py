@@ -29,11 +29,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 import jwt
 from pydantic import SecretStr
+
+from prism.github.rest import rate_limited_until
 
 if TYPE_CHECKING:
     from prism.core.config import Settings
@@ -52,15 +54,39 @@ TOKEN_EXPIRY_MARGIN = timedelta(minutes=5)
 # GitHub's limit for repositories in one token request.
 MAX_REPOSITORIES_PER_TOKEN = 500
 REQUEST_TIMEOUT_SECONDS = 15.0
+END_TOKEN_TIMEOUT_SECONDS = 5.0
 USER_AGENT = "PRISM-GitHub-App"
 
 
-class GitHubAppAuthError(Exception):
-    """Authentication with GitHub failed. Messages never contain tokens or response bodies."""
+AuthErrorCode = Literal[
+    "credentials",  # the App's client ID or private key is missing, unusable or not accepted
+    "refused",  # GitHub gives no token for this installation or repository
+    "permissions",  # the token's rights or repositories are not exactly those asked for
+    "rate_limited",
+    "server",
+    "unreachable",
+    "malformed",
+]
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+
+class GitHubAppAuthError(Exception):
+    """Authentication with GitHub failed. Messages never contain tokens or response bodies.
+
+    ``code`` says whose problem it is, so a wrong setting is never reported as a network fault.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: AuthErrorCode,
+        status_code: int | None = None,
+        retry_at: datetime | None = None,
+    ) -> None:
         super().__init__(message)
+        self.code = code
         self.status_code = status_code
+        self.retry_at = retry_at
 
 
 @dataclass(frozen=True)
@@ -76,14 +102,17 @@ class GitHubAppCredentials:
         if not settings.github_app_client_id or settings.github_app_private_key_file is None:
             raise GitHubAppAuthError(
                 "GitHub App is not configured: set PRISM_GITHUB_APP_CLIENT_ID and "
-                "PRISM_GITHUB_APP_PRIVATE_KEY_FILE"
+                "PRISM_GITHUB_APP_PRIVATE_KEY_FILE",
+                code="credentials",
             )
         path = settings.github_app_private_key_file
         try:
             pem = path.read_text(encoding="ascii")
         except (OSError, UnicodeDecodeError) as exc:
             # The path is not secret; its contents are, so they are never included.
-            raise GitHubAppAuthError(f"Cannot read GitHub App private key file: {path}") from exc
+            raise GitHubAppAuthError(
+                f"Cannot read GitHub App private key file: {path}", code="credentials"
+            ) from exc
         return cls(client_id=settings.github_app_client_id, private_key=SecretStr(pem))
 
 
@@ -118,7 +147,9 @@ def create_app_jwt(credentials: GitHubAppCredentials, *, now: datetime | None = 
         return jwt.encode(claims, credentials.private_key.get_secret_value(), algorithm="RS256")
     except ValueError, TypeError, jwt.PyJWTError:
         # Deliberately not chained: the original exception may describe the key material.
-        raise GitHubAppAuthError("GitHub App private key is not a valid RSA key") from None
+        raise GitHubAppAuthError(
+            "GitHub App private key is not a valid RSA key", code="credentials"
+        ) from None
 
 
 def mint_installation_token(
@@ -208,15 +239,59 @@ def _request_token(
         )
     except httpx.HTTPError as exc:
         raise GitHubAppAuthError(
-            f"Could not reach GitHub to mint an installation token ({type(exc).__name__})"
+            f"Could not reach GitHub to mint an installation token ({type(exc).__name__})",
+            code="unreachable",
         ) from None
 
     if response.status_code != 201:
+        retry_at = rate_limited_until(response)
         raise GitHubAppAuthError(
             f"GitHub refused the installation token request (HTTP {response.status_code})",
+            code="rate_limited" if retry_at else _refusal_code(response.status_code),
             status_code=response.status_code,
+            retry_at=retry_at,
         )
     return _parse_token_response(response, requested, repo_ids, now=now)
+
+
+def _refusal_code(status: int) -> AuthErrorCode:
+    if status >= 500:
+        return "server"
+    if status == 401:
+        return "credentials"
+    return "refused" if status in (403, 404, 422) else "malformed"
+
+
+def end_installation_token(
+    http: httpx.Client,
+    token: InstallationToken,
+    *,
+    api_url: str = "https://api.github.com",
+    api_version: str = "2026-03-10",
+) -> bool:
+    """Make a token useless as soon as it is no longer needed. Never raises for GitHub.
+
+    If it fails, the token still ends by itself within the hour.
+    """
+    try:
+        response = http.delete(
+            f"{api_url.rstrip('/')}/installation/token",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": api_version,
+                "User-Agent": USER_AGENT,
+                **token.auth_header(),
+            },
+            timeout=END_TOKEN_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError:
+        return False
+    return response.status_code == 204
+
+
+def missing_permissions(granted: Mapping[str, str]) -> list[str]:
+    """The permissions PRISM needs and an installation does not give, by GitHub's names."""
+    return [name for name in sorted(READ_ONLY_PERMISSIONS) if name not in granted]
 
 
 def _check_request(
@@ -253,30 +328,42 @@ def _parse_token_response(
     try:
         body: Any = response.json()
     except ValueError:
-        raise GitHubAppAuthError("GitHub returned a token response that is not JSON") from None
+        raise GitHubAppAuthError(
+            "GitHub returned a token response that is not JSON", code="malformed"
+        ) from None
     if not isinstance(body, dict):
-        raise GitHubAppAuthError("GitHub returned an unexpected token response")
+        raise GitHubAppAuthError("GitHub returned an unexpected token response", code="malformed")
 
     token = body.get("token")
     expires_raw = body.get("expires_at")
     granted = body.get("permissions")
     if not isinstance(token, str) or not token:
-        raise GitHubAppAuthError("GitHub token response has no token")
+        raise GitHubAppAuthError("GitHub token response has no token", code="malformed")
     if not isinstance(expires_raw, str):
-        raise GitHubAppAuthError("GitHub token response has no expiry time")
+        raise GitHubAppAuthError("GitHub token response has no expiry time", code="malformed")
     try:
         expires_at = datetime.fromisoformat(expires_raw)
     except ValueError:
-        raise GitHubAppAuthError("GitHub token response has an invalid expiry time") from None
+        raise GitHubAppAuthError(
+            "GitHub token response has an invalid expiry time", code="malformed"
+        ) from None
     if expires_at.tzinfo is None:
-        raise GitHubAppAuthError("GitHub token expiry time has no time zone")
+        raise GitHubAppAuthError("GitHub token expiry time has no time zone", code="malformed")
     if expires_at <= (now or datetime.now(UTC)):
-        raise GitHubAppAuthError("GitHub returned a token that has already expired")
+        raise GitHubAppAuthError(
+            "GitHub returned a token that has already expired", code="malformed"
+        )
 
     # Fail closed: a token with more (or other) permissions than requested is not used.
     if not isinstance(granted, dict) or granted != requested:
         raise GitHubAppAuthError(
-            "GitHub granted different permissions than requested; token discarded"
+            "GitHub granted different permissions than requested; token discarded",
+            code="permissions",
+        )
+    if repository_ids and not _limited_to(body, repository_ids):
+        raise GitHubAppAuthError(
+            "GitHub's token covers other repositories than requested; token discarded",
+            code="permissions",
         )
 
     return InstallationToken(
@@ -285,3 +372,16 @@ def _parse_token_response(
         permissions=MappingProxyType(dict(granted)),
         repository_ids=repository_ids,
     )
+
+
+def _limited_to(body: dict[str, Any], repository_ids: tuple[int, ...]) -> bool:
+    """Whether the answer agrees with the repositories asked for. GitHub may leave them out."""
+    if body.get("repository_selection", "selected") != "selected":
+        return False
+    listed = body.get("repositories")
+    if listed is None:
+        return True
+    if not isinstance(listed, list):
+        return False
+    ids = {item.get("id") if isinstance(item, dict) else None for item in listed}
+    return ids == set(repository_ids)

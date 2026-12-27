@@ -3,10 +3,11 @@
 INTAKE -> MANIFEST -> SCANNING -> EVIDENCE -> DEDUPLICATION -> VERDICTS -> REPORTING
 
 A scanner that fails, times out or returns invalid output marks the review PARTIAL and the
-review continues with what completed; the gap is listed in the result.
+review continues with what completed; the gap is listed in the result. When no scanner completes
+there is no result at all: ``run_review`` raises ``ScannersFailedError``.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 from prism.review import dedupe, evidence, suppression, verdicts
@@ -247,6 +248,20 @@ def _verify(
     return out
 
 
+class ScannersFailedError(Exception):
+    """No scanner finished, so nothing was checked. There is no result to trust or to report."""
+
+    def __init__(self, runs: Sequence[ScannerRun], toolchain: Toolchain) -> None:
+        super().__init__("none of the scanners could finish, so nothing was checked")
+        self.runs = tuple(runs)
+        self.toolchain = toolchain
+
+    @property
+    def statuses(self) -> str:
+        """Names and outcomes only: a scanner's own error text can quote the repository."""
+        return ", ".join(f"{r.tool} {r.status.value}" for r in self.runs)
+
+
 NO_VERIFIER = "Independent verification agent: not run; verdicts use the scanner-only rules."
 
 
@@ -256,7 +271,11 @@ def run_review(
     on_event: EventSink | None = None,
     verifier: Verifier | None = None,
 ) -> ReviewResult:
-    """``verifier`` is None in every deployment until decision O3 (see ``prism.llm``)."""
+    """``verifier`` is None in every deployment until decision O3 (see ``prism.llm``).
+
+    Raises ``ScannersFailedError`` when no scanner finished: a report without a single scan
+    behind it would look like a review that found nothing.
+    """
     events = _Events(on_event)
 
     events.emit(Stage.INTAKE, "STARTED")
@@ -282,6 +301,10 @@ def run_review(
     ]
     runs = [r.model_copy(update={"error": redactor.text(r.error)}) if r.error else r for r in runs]
     failed = [r for r in runs if r.status is not ScannerStatus.SUCCEEDED]
+    if len(failed) == len(runs):
+        failure = ScannersFailedError(runs, toolchain)
+        events.emit(Stage.SCANNING, "FAILED", failure.statuses)
+        raise failure
     partial_reasons = [f"{r.tool}: {r.status.value} ({r.error})" for r in failed]
     partial_reasons += [redactor.text(gap) for gap in _coverage_gaps(manifest, runs)]
     events.emit(

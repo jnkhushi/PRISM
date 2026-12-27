@@ -11,9 +11,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
-from prism.review import evidence, report
+from prism.review import cli, demo_backend, evidence, report
 from prism.review.dedupe import deduplicate
 from prism.review.manifest import build_manifest
 from prism.review.models import (
@@ -23,11 +24,13 @@ from prism.review.models import (
     ScannerFinding,
     ScannerStatus,
     Severity,
+    Stage,
+    StageEvent,
     StatusReason,
     Toolchain,
     VerificationStatus,
 )
-from prism.review.pipeline import run_review
+from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.redaction import Redactor
 from prism.review.scanners import (
     DEFAULT_IMAGE,
@@ -287,6 +290,44 @@ def test_missing_tool_is_not_run_and_partial() -> None:
     assert statuses["bandit"] is ScannerStatus.NOT_RUN
     assert statuses["opengrep"] is ScannerStatus.NOT_RUN
     assert result.is_partial
+
+
+def test_no_result_exists_when_every_scanner_failed() -> None:
+    """Zero findings from zero scans must not become a report, partial or not."""
+    raws = [
+        raw("bandit", "", exit_code=None, timed_out=True),
+        raw("opengrep", "", exit_code=2, stderr="fatal: MARKER_FROM_REPOSITORY"),
+        raw("gitleaks", "not json"),
+    ]
+    events: list[StageEvent] = []
+    with pytest.raises(ScannersFailedError, match="nothing was checked") as info:
+        run_review(_source(), FakeRunner(raws), events.append)
+    assert [(r.tool, r.status) for r in info.value.runs] == [
+        ("bandit", ScannerStatus.TIMED_OUT),
+        ("opengrep", ScannerStatus.FAILED),
+        ("gitleaks", ScannerStatus.INVALID_OUTPUT),
+    ]
+    assert (events[-1].stage, events[-1].state) == (Stage.SCANNING, "FAILED")
+    assert "MARKER" not in events[-1].detail + str(info.value) + info.value.statuses
+
+
+def test_command_line_and_demo_report_a_failed_review(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken() -> RecordedScannerRunner:
+        return RecordedScannerRunner(tmp_path / "none.json")
+
+    monkeypatch.setattr(cli, "RecordedScannerRunner", broken)
+    monkeypatch.setattr(demo_backend, "RecordedScannerRunner", broken)
+    assert cli.main(["--scanner", "recorded", "--out", str(tmp_path / "out")]) == 1
+    assert "FAILED: none of the scanners" in capsys.readouterr().out
+    assert not (tmp_path / "out").exists()
+
+    store: dict[str, dict[str, Any]] = {}
+    start = httpx.Request("POST", "http://x/api/audits", json={"fixture_id": "sample-pr-1"})
+    answer = demo_backend.handle(start, store)
+    assert answer is not None and answer.status_code == 503
+    assert store == {}
 
 
 def test_zero_findings_is_never_called_secure() -> None:
@@ -630,12 +671,12 @@ def test_replay_refuses_changed_fixture_content(tmp_path: Path) -> None:
     source = load_fixture("sample-pr-1")
     changed = replace(source.head, files={**source.head.files, "refunds/new.py": "x = 1"})
     tampered = replace(source, head=changed)
-    result = run_review(tampered, RecordedScannerRunner())
-    assert result.is_partial
-    assert all(r.status is ScannerStatus.NOT_RUN for r in result.scanner_runs)
-    assert all("replay refused" in (r.error or "") for r in result.scanner_runs)
-    missing = run_review(source, RecordedScannerRunner(tmp_path / "none.json"))
-    assert missing.is_partial
+    with pytest.raises(ScannersFailedError) as info:
+        run_review(tampered, RecordedScannerRunner())
+    assert all(r.status is ScannerStatus.NOT_RUN for r in info.value.runs)
+    assert all("replay refused" in (r.error or "") for r in info.value.runs)
+    with pytest.raises(ScannersFailedError):
+        run_review(source, RecordedScannerRunner(tmp_path / "none.json"))
 
 
 def test_recording_holds_no_secret_and_a_pinned_image() -> None:
@@ -662,11 +703,11 @@ def test_docker_command_isolates_the_scanners(tmp_path: Path) -> None:
     assert command[command.index("-v") + 1].endswith(":/scan/src:ro")
 
 
-def test_docker_unavailable_is_partial_not_a_crash(tmp_path: Path) -> None:
+def test_docker_unavailable_gives_no_result(tmp_path: Path) -> None:
     runner = DockerScannerRunner(tmp_path, docker=str(tmp_path / "no-such-docker.exe"))
-    result = run_review(_source(), runner)
-    assert result.is_partial
-    assert all(r.status is ScannerStatus.NOT_RUN for r in result.scanner_runs)
+    with pytest.raises(ScannersFailedError) as info:
+        run_review(_source(), runner)
+    assert all(r.status is ScannerStatus.NOT_RUN for r in info.value.runs)
     assert list(tmp_path.iterdir()) == []  # the workspace was removed
 
 

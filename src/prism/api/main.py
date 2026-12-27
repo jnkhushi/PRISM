@@ -110,7 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 def run() -> None:
     """Entry point for ``uv run prism-api``."""
     settings = get_settings()
-    configure_logging(settings.log_level, settings.log_format)
+    configure_logging(settings.log_level, settings.log_format, settings.secret_values())
     # log_config=None keeps uvicorn from replacing our scrubbing log handler.
     uvicorn.run(
         create_app(settings),

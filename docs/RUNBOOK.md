@@ -185,7 +185,8 @@ quote a single bad value: do not share it.
 |---|---|
 | Reviews stay QUEUED | Look at the worker's logs; check `PRISM_DOCKER_GID` |
 | "worker not started" in its log | The App's private key is missing, unreadable or not a key. Check `PRISM_GITHUB_APP_KEY_PATH`, owner uid 10002 and mode 400 |
-| Every scanner fails | `docker image ls`: is `prism-scanners:0.3.0` there? |
+| "no scanner finished" in the worker's log, reviews FAILED | `docker image ls`: is `prism-scanners:0.3.0` there? The health addresses stay green, so watch the log for this |
+| "GitHub App token refused by PRISM" in its log | GitHub gave other permissions or repositories than requested. Run `prism-github-check` before any more reviews |
 | "Review incomplete" | Open the review; it names the scanner or file that failed |
 | Sign-in fails | The callback URL must match exactly; check the client secret |
 | "GitHub rate limit" | Wait. The limit resets within an hour |

@@ -25,6 +25,7 @@ from prism.github.app_auth import (
     GitHubAppCredentials,
     InstallationToken,
     create_app_jwt,
+    end_installation_token,
     mint_installation_token,
 )
 
@@ -313,6 +314,53 @@ def test_token_with_unexpected_permissions_is_discarded(
 ) -> None:
     with pytest.raises(GitHubAppAuthError, match="different permissions"):
         _mint(credentials, lambda _: httpx.Response(201, json=_ok_body(permissions=granted)))
+
+
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [
+        (httpx.Response(401), "credentials"),
+        (httpx.Response(403), "refused"),
+        (httpx.Response(404), "refused"),
+        (httpx.Response(422), "refused"),
+        (httpx.Response(429), "rate_limited"),
+        (httpx.Response(403, headers={"x-ratelimit-remaining": "0"}), "rate_limited"),
+        (httpx.Response(503), "server"),
+        (httpx.Response(301), "malformed"),
+        (httpx.Response(201, text="<html>"), "malformed"),
+        (httpx.Response(201, json=_ok_body(permissions={"metadata": "read"})), "permissions"),
+        (httpx.Response(201, json=_ok_body(repositories=[{"id": 1002}])), "permissions"),
+        (httpx.Response(201, json=_ok_body(repositories="all")), "permissions"),
+        (httpx.Response(201, json=_ok_body(repository_selection="all")), "permissions"),
+    ],
+)
+def test_every_failure_has_a_kind(
+    credentials: GitHubAppCredentials, response: httpx.Response, code: str
+) -> None:
+    with pytest.raises(GitHubAppAuthError) as info:
+        _mint(credentials, lambda _: response)
+    assert info.value.code == code
+    assert (info.value.retry_at is not None) == (code == "rate_limited")
+    assert FAKE_TOKEN not in str(info.value)
+
+
+def test_a_token_can_be_ended_early(credentials: GitHubAppCredentials) -> None:
+    token = _mint(credentials, lambda _: httpx.Response(201, json=_ok_body()))
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(204)
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with _client(handler) as http:
+        assert end_installation_token(http, token)
+    assert (seen[0].method, seen[0].url.path) == ("DELETE", "/installation/token")
+    assert seen[0].headers["Authorization"] == f"Bearer {FAKE_TOKEN}"
+    with _client(offline) as http:
+        assert not end_installation_token(http, token)
 
 
 def test_token_does_not_leak_into_logs(

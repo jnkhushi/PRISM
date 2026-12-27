@@ -10,6 +10,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +22,8 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Otherwise the error about one wrong setting quotes the others, secrets included.
+        hide_input_in_errors=True,
     )
 
     environment: Literal["development", "test", "production"] = "development"
@@ -213,12 +216,35 @@ class Settings(BaseSettings):
         """Whether this process can act as the GitHub App. Only the worker needs to."""
         return bool(self.github_app_client_id and self.github_app_private_key_file)
 
+    def secret_values(self) -> list[str]:
+        """Every configured secret, so that the log can hide them whatever they look like."""
+        values = []
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            if not isinstance(value, SecretStr):
+                continue
+            text = value.get_secret_value()
+            if name.endswith("database_url"):
+                # The address itself is useful in a log; only its password is secret.
+                password = _url_password(text)
+                values += [password, unquote(password)]
+            else:
+                values.append(text)
+        return [v for v in values if v]
+
     @property
     def github_reviews_possible(self) -> bool:
         """Whether a review can be accepted: the worker will be able to read pull requests."""
         return self.github_app_ready or bool(
             self.github_app_client_id and self.github_app_key_on_worker
         )
+
+
+def _url_password(url: str) -> str:
+    try:
+        return urlsplit(url).password or ""
+    except ValueError:
+        return ""
 
 
 @lru_cache

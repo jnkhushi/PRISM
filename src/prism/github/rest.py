@@ -7,7 +7,8 @@ SHAs) are validated against strict patterns, so a strange value can never change
 Facts checked against GitHub's documentation on 2026-12-07: ``per_page`` max 100;
 pagination via the ``Link`` header (``rel="next"``); the files endpoint returns at most 3000
 files; rate limits are signalled by 403/429 with ``x-ratelimit-remaining: 0`` (wait until
-``x-ratelimit-reset``) or ``retry-after``.
+``x-ratelimit-reset``) or ``retry-after``. A secondary limit can come without either header; then
+GitHub asks callers to wait at least a minute.
 """
 
 import hashlib
@@ -27,6 +28,7 @@ PER_PAGE = 100
 # Waits before trying a read again after a 5xx answer or a dropped connection. Not after a
 # timeout: the person has already waited long enough. Rate limits carry their own time.
 RETRY_WAITS = (0.3, 1.0)
+RATE_LIMIT_WAIT = timedelta(minutes=1)  # when GitHub does not say how long
 MAX_PR_FILES = 3000  # GitHub's own cap for the files endpoint
 
 # owner: letters, digits, hyphens (max 39). repo: letters, digits, ".", "_", "-" (max 100).
@@ -117,6 +119,7 @@ class PullSummary(_Model):
     base_ref: str = Field(max_length=255)
     updated_at: datetime
     html_url: str = Field(max_length=2048)
+    base_repo_id: int | None = None  # tells a repository from another that took over its name
 
     @field_validator("head_sha", "base_sha")
     @classmethod
@@ -298,6 +301,15 @@ class GitHubRestClient:
             raise GitHubApiError("GitHub returned an unexpected installation", code="malformed")
         return self._parse(_Suspension, raw).suspended_at
 
+    def get_installation(self, installation_id: int) -> GitHubInstallation:
+        """One installation with the permissions its owner accepted. Needs the App's own token."""
+        item = self._installation(
+            self._get_json(f"/app/installations/{_positive(installation_id)}")
+        )
+        if item.id != installation_id:
+            raise GitHubApiError("GitHub returned an unexpected installation", code="malformed")
+        return item
+
     def get_blob(self, full_name: str, sha: str, *, max_bytes: int) -> bytes:
         """One file's exact bytes. Stops reading at ``max_bytes``; checks the Git object ID."""
         return _with_retries(lambda: self._get_blob_once(full_name, sha, max_bytes))
@@ -311,6 +323,7 @@ class GitHubRestClient:
                 "GET", url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS
             ) as response:
                 if response.status_code != 200:
+                    response.read()  # the reason, which a stream does not load by itself
                     raise _error_for(response)
                 for chunk in response.iter_bytes():
                     data += chunk
@@ -475,6 +488,7 @@ def _flatten_pull(raw: Any) -> dict[str, Any]:
         "base_sha": base.get("sha"),
         "head_ref": head.get("ref"),
         "base_ref": base.get("ref"),
+        "base_repo_id": _sub_object(base, "repo").get("id"),
     }
 
 
@@ -485,19 +499,18 @@ def _sub_object(raw: dict[str, Any], key: str) -> dict[str, Any]:
 
 def _error_for(response: httpx.Response) -> GitHubApiError:
     status = response.status_code
-    if status in (403, 429):
-        retry_at = _retry_at(response)
-        if retry_at is not None:
-            return GitHubApiError(
-                f"GitHub rate limit reached (HTTP {status})",
-                code="rate_limited",
-                status_code=status,
-                retry_at=retry_at,
-            )
+    retry_at = rate_limited_until(response)
+    if retry_at is not None:
+        return GitHubApiError(
+            f"GitHub rate limit reached (HTTP {status})",
+            code="rate_limited",
+            status_code=status,
+            retry_at=retry_at,
+        )
     code: ErrorCode
     if status == 401:
         code = "unauthorized"
-    elif status in (403, 429):
+    elif status == 403:
         code = "forbidden"
     elif status == 404:
         code = "not_found"
@@ -508,7 +521,10 @@ def _error_for(response: httpx.Response) -> GitHubApiError:
     return GitHubApiError(f"GitHub request failed (HTTP {status})", code=code, status_code=status)
 
 
-def _retry_at(response: httpx.Response) -> datetime | None:
+def rate_limited_until(response: httpx.Response) -> datetime | None:
+    """When to ask GitHub again if this answer is a rate limit, else None."""
+    if response.status_code not in (403, 429):
+        return None
     now = datetime.now(UTC)
     retry_after = response.headers.get("retry-after", "")
     if retry_after.isdigit():
@@ -517,5 +533,8 @@ def _retry_at(response: httpx.Response) -> datetime | None:
         reset = response.headers.get("x-ratelimit-reset", "")
         if reset.isdigit():
             return datetime.fromtimestamp(int(reset), UTC)
-        return now + timedelta(minutes=1)
+        return now + RATE_LIMIT_WAIT
+    # Without the headers, a refusal for good and a limit differ only in GitHub's message.
+    if response.status_code == 429 or "rate limit" in response.text.lower():
+        return now + RATE_LIMIT_WAIT
     return None

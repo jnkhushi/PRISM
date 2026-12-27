@@ -39,7 +39,7 @@ from pydantic import SecretStr, ValidationError
 
 from prism.core.config import Settings
 from prism.core.crypto import new_token
-from prism.core.logging import scrub
+from prism.core.logging import hide_values, scrub
 from prism.github.app_auth import (
     READ_ONLY_PERMISSIONS,
     GitHubAppAuthError,
@@ -768,6 +768,7 @@ def _run(
         names = {f"PRISM_{e['loc'][0]}".upper() for e in exc.errors() if e["loc"]}
         out.fail("Settings", f"not valid: {', '.join(sorted(names)) or 'a combination of values'}")
         return
+    hide_values(settings.secret_values())
     for name, url in (
         ("PRISM_GITHUB_API_URL", settings.github_api_url),
         ("PRISM_GITHUB_WEB_URL", settings.github_web_url),

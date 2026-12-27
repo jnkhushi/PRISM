@@ -54,6 +54,8 @@ keep deleted data until they expire, 7 days by default.
 | A repository is missing | Is the App installed for it? Then *Refresh from GitHub* |
 | "Waiting for activation" | Write to the operator |
 | Review is partial | The report names the file or scanner that failed |
+| Review failed: the App lacks a permission | An owner of the GitHub account accepts it: Settings → Applications → the PRISM App |
+| Review failed: nothing was checked | No scanner finished. It does not count towards your plan; tell the operator |
 | Monthly limit reached | Plan and billing shows when it starts again |
 
 See [SUPPORT.md](SUPPORT.md).

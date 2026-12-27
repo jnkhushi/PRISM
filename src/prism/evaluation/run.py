@@ -34,7 +34,7 @@ from prism.review.models import (
     ReviewResult,
     Severity,
 )
-from prism.review.pipeline import ENGINE_VERSION, run_review
+from prism.review.pipeline import ENGINE_VERSION, ScannersFailedError, run_review
 from prism.review.redaction import MARK
 from prism.review.scanners import DEFAULT_IMAGE, DockerScannerRunner, ScannerRunner
 from prism.review.source import ReviewSource, Snapshot
@@ -186,7 +186,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     runner = DockerScannerRunner(Path(tempfile.gettempdir()) / "prism-workspaces", image=args.image)
     cases = [c for c in CASES if args.split is None or c.split == args.split]
-    outcome = evaluate(cases, runner)
+    try:
+        outcome = evaluate(cases, runner)
+    except ScannersFailedError as exc:
+        print(f"stopped, nothing was measured: {exc} ({exc.statuses})")
+        return 1
     outcome["image"] = f"{args.image} ({runner.image_id()})"
     print(json.dumps(outcome["summary"], indent=2))
     if args.out:
