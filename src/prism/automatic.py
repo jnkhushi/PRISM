@@ -7,7 +7,7 @@ reading a repository without a person.
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import ColumnElement, and_, case, func, select
+from sqlalchemy import ColumnElement, and_, case, func, null, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,8 @@ SETTLE_TIME = timedelta(minutes=2)
 LONGEST_WAIT = timedelta(minutes=10)
 PULL_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
 MAX_PR_NUMBER = 2**31 - 1
+# The outcome of a row that still waits, until ``due_at`` at the earliest: GitHub said so.
+RATE_LIMITED = "rate-limited"
 
 
 def switched_on() -> ColumnElement[bool]:
@@ -35,7 +37,11 @@ def switched_on() -> ColumnElement[bool]:
 def note_pull_update(
     db: Session, github_installation_id: int, github_repo_id: int, number: int, now: datetime
 ) -> bool:
-    """Ask the worker to look at a pull request soon. False if nobody wants automatic reviews."""
+    """Ask the worker to look at a pull request soon. False if nobody wants automatic reviews.
+
+    A push after the worker's first look starts a new wait: the pushes that follow it are bunched
+    again, and it gets the full time before PRISM gives up. It never shortens a rate limit.
+    """
     row = db.execute(
         select(Repository.id, Workspace.id)
         .join(Installation, Installation.id == Repository.installation_id)
@@ -50,7 +56,10 @@ def note_pull_update(
         return False
     repository_id, workspace_id = row
     soon = now + SETTLE_TIME
-    waiting = PullUpdate.due_at.is_not(None)
+    settling = and_(  # waits for more pushes; the worker has not looked yet
+        PullUpdate.due_at.is_not(None), PullUpdate.attempts == 0, PullUpdate.outcome.is_(None)
+    )
+    limited = and_(PullUpdate.outcome == RATE_LIMITED, PullUpdate.due_at > soon)
     db.execute(
         pg_insert(PullUpdate)
         .values(
@@ -66,13 +75,14 @@ def note_pull_update(
             index_elements=["repository_id", "pr_number"],
             set_={
                 "workspace_id": workspace_id,
-                "waiting_since": case((waiting, PullUpdate.waiting_since), else_=now),
+                "waiting_since": case((settling, PullUpdate.waiting_since), else_=now),
                 "due_at": case(
-                    (waiting, func.least(soon, PullUpdate.waiting_since + LONGEST_WAIT)),
+                    (settling, func.least(soon, PullUpdate.waiting_since + LONGEST_WAIT)),
+                    (limited, PullUpdate.due_at),
                     else_=soon,
                 ),
                 "attempts": 0,
-                "outcome": None,
+                "outcome": case((limited, RATE_LIMITED), else_=null()),
                 "updated_at": now,
             },
         )

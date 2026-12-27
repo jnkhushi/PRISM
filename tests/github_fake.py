@@ -143,6 +143,9 @@ class FakeGitHub:
         self.grants_revoked: list[str] = []
         # What GitHub tells the App itself about its installations: ID -> suspended or not.
         self.app_installations: dict[int, bool] = {}
+        # Attempts to deliver the App's webhooks, newest first, and those asked for again.
+        self.webhook_attempts: list[dict[str, Any]] = []
+        self.redelivered: list[int] = []
         # The App's own registration, and the repositories the last App token was limited to.
         self.app: dict[str, Any] = {
             "id": 1,
@@ -209,6 +212,12 @@ class FakeGitHub:
             return httpx.Response(204)
         if path == "/app":
             return httpx.Response(200, json=self.app)
+        if path == "/app/hook/deliveries":
+            return self._page(request, self.webhook_attempts, key=None)
+        if match := re.fullmatch(r"/app/hook/deliveries/(\d+)/attempts", path):
+            assert request.method == "POST"
+            self.redelivered.append(int(match[1]))
+            return httpx.Response(202, json={})
         if path == "/app/installations":
             return self._page(request, self.installations, key=None)
         if match := re.fullmatch(r"/repos/([^/]+/[^/]+)/installation", path):

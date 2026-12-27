@@ -389,7 +389,7 @@ class PullUpdate(Base):
     """A pull request that changed, for the worker to look at. One row per pull request.
 
     ``due_at`` is set while it waits and empty once it was handled; ``outcome`` then says what
-    happened. The event itself is not kept.
+    happened. While it waits, ``outcome`` is empty or "rate-limited". The event is not kept.
     """
 
     __tablename__ = "pull_updates"
@@ -404,7 +404,8 @@ class PullUpdate(Base):
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("workspaces.id", ondelete="CASCADE"), index=True, nullable=False
     )
-    # The first event of this wait, so that steady pushes cannot put a review off forever.
+    # The first event of this wait, so that steady pushes cannot put a review off forever. Once the
+    # worker looked, the time of its first look, from which giving up is counted.
     waiting_since: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(

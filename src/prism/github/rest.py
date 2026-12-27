@@ -89,6 +89,18 @@ class GitHubAppInfo(_Model):
     events: list[str] = Field(default_factory=list)
 
 
+class WebhookAttempt(_Model):
+    """One attempt by GitHub to deliver a webhook of the App. Attempts of one event share a GUID."""
+
+    id: int = Field(gt=0)
+    guid: str = Field(min_length=1, max_length=128)
+    delivered_at: datetime
+    status_code: int  # not 2xx, for example 0, when it failed
+    event: str
+    action: str | None = None
+    repository_id: int | None = None
+
+
 class _Suspension(_Model):
     suspended_at: datetime | None = None
 
@@ -300,6 +312,33 @@ class GitHubRestClient:
         if not isinstance(raw, dict) or raw.get("id") != installation_id:
             raise GitHubApiError("GitHub returned an unexpected installation", code="malformed")
         return self._parse(_Suspension, raw).suspended_at
+
+    def list_webhook_attempts(
+        self, since: datetime, *, max_pages: int
+    ) -> tuple[list[WebhookAttempt], bool]:
+        """Newest first, and whether all since then are included. Needs the App's own token."""
+        found: list[WebhookAttempt] = []
+        pages = self._pages("/app/hook/deliveries", {"per_page": PER_PAGE})
+        for number, page in enumerate(pages, start=1):
+            if not isinstance(page, list):
+                raise GitHubApiError("GitHub returned an unexpected list", code="malformed")
+            attempts = [self._parse(WebhookAttempt, raw) for raw in page]
+            found += [a for a in attempts if a.delivered_at >= since]
+            if attempts and attempts[-1].delivered_at < since:
+                return found, True
+            if number == max_pages:
+                return found, False
+        return found, True
+
+    def redeliver_webhook(self, attempt_id: int) -> None:
+        """Ask GitHub to send a webhook to the App again. Needs the App's own token."""
+        url = f"{self._base}/app/hook/deliveries/{_positive(attempt_id)}/attempts"
+        try:
+            response = self._http.post(url, headers=self._headers, timeout=REQUEST_TIMEOUT_SECONDS)
+        except httpx.HTTPError as exc:
+            raise _unreachable(exc) from None
+        if response.status_code != 202:
+            raise _error_for(response)
 
     def get_installation(self, installation_id: int) -> GitHubInstallation:
         """One installation with the permissions its owner accepted. Needs the App's own token."""

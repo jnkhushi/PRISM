@@ -9,13 +9,15 @@ and the queueing as the worker's, as in production.
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx
 import pytest
 from github_fake import SHA_A, SHA_B, pull, repo
-from sqlalchemy import func, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session, sessionmaker
 from test_github_reviews import (  # noqa: F401  (fixtures)
     ALICE,
     BOB,
@@ -30,6 +32,7 @@ from test_github_reviews import (  # noqa: F401  (fixtures)
     team,
     work,
 )
+from test_queue_fairness import Committed, committed  # noqa: F401
 from test_workspaces import acme, hook, make_owner, user_id, workspace_id  # noqa: F401  (fixtures)
 
 from prism.db.access import act_as_nobody, act_as_user
@@ -45,7 +48,7 @@ from prism.db.models import (
     Workspace,
 )
 from prism.worker import automatic
-from prism.worker.maintenance import purge_expired
+from prism.worker.maintenance import purge_expired, repeat_missed_events
 
 SHA_C = "c" * 40
 Hook = Callable[..., int]
@@ -301,6 +304,72 @@ def test_a_newer_push_replaces_a_waiting_review_and_returns_its_allowance(
     assert auto.db.scalar(counted) == 1
 
 
+@pytest.mark.parametrize("reason", ["review-limit", "plan-limit", "payment-overdue"])
+def test_the_older_review_stays_when_the_newer_commit_may_not_have_one(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """Otherwise neither commit would be reviewed."""
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    now = automatic.utcnow()
+    if reason == "review-limit":
+        # It was queued yesterday, and others have used up today's.
+        auto.db.execute(update(Audit).values(created_at=now - timedelta(days=1)))
+        auto.db.execute(update(Workspace).values(daily_review_limit=1, usage_count=1))
+    elif reason == "plan-limit":  # lowered by the operator in the meantime
+        auto.db.execute(update(Workspace).values(monthly_review_limit=0))
+    else:
+        auto.db.add(overdue(auto))
+    auto.db.commit()
+    used = auto.db.scalar(select(Workspace.usage_count))
+    push(auto, SHA_C)
+    hook("pull_request", changed("synchronize"))
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    assert outcome(auto.db) == reason
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
+    assert auto.db.scalars(select(Job.state)).all() == ["READY"]
+    assert auto.db.scalar(select(UsageRecord.credited_at)) is None
+    assert auto.db.scalar(select(Workspace.usage_count)) == used
+
+
+def test_replacing_a_review_waits_for_nobody_who_deletes_or_cancels_it() -> None:
+    """Without a database: what is asked of it. The next test shows what that is for."""
+    asked: list[str] = []
+
+    class Capture:
+        def execute(self, statement: Any) -> Any:
+            asked.append(str(statement.compile(dialect=postgresql.dialect())))
+            return SimpleNamespace(all=list)
+
+    newer = cast(Any, SimpleNamespace(number=7, head_sha=SHA_C))
+    automatic._cancel_outdated(cast(Session, Capture()), uuid.uuid4(), newer, automatic.utcnow())
+    assert asked[0].rstrip().endswith("FOR UPDATE OF jobs, audits SKIP LOCKED")
+
+
+def test_replacing_a_review_that_is_being_deleted_is_no_deadlock(committed: Committed) -> None:
+    """Deleting locks the review, then its job. Two connections, so it needs real Postgres."""
+    queue = committed.queue
+    repository = queue.customer("a")
+    job = queue.add("older", repository)
+    queue.db.execute(update(Audit).values(automatic=True))
+    queue.db.commit()
+    audit = queue.db.get_one(Audit, job.audit_id)
+    newer = cast(Any, SimpleNamespace(number=audit.pr_number, head_sha=SHA_C))
+    with Session(committed.engine) as deleting, Session(committed.engine) as worker:
+        # The first thing the deletion does; it goes on to the job below.
+        deleting.scalars(select(Audit.id).where(Audit.id == audit.id).with_for_update()).one()
+        worker.execute(text("SET LOCAL lock_timeout = '2s'"))
+        now = automatic.utcnow()
+        assert automatic._cancel_outdated(worker, repository.id, newer, now) == 0
+        worker.commit()  # waited for nothing
+        deleting.execute(delete(Audit).where(Audit.id == audit.id))
+        deleting.commit()
+    queue.db.rollback()
+    assert queue.db.scalar(select(func.count()).select_from(Job)) == 0
+
+
 def test_a_review_a_person_started_is_never_replaced(
     auto: Team,
     hook: Hook,
@@ -427,20 +496,22 @@ def test_limits_hold_when_many_events_arrive_together(
     assert [s["reason"] for s in skipped] == [reason] * 3
 
 
-def test_an_unpaid_plan_starts_nothing(auto: Team, hook: Hook, work: Work) -> None:
+def overdue(team: Team) -> Subscription:
     now = automatic.utcnow()
-    auto.db.add(
-        Subscription(
-            workspace_id=uuid.UUID(workspace_id(auto)),
-            provider="dodo",
-            plan="team",
-            status="PAST_DUE",
-            period_start=now - timedelta(days=20),
-            period_end=now + timedelta(days=10),
-            past_due_since=now - timedelta(days=8),
-            updated_at=now,
-        )
+    return Subscription(
+        workspace_id=uuid.UUID(workspace_id(team)),
+        provider="dodo",
+        plan="team",
+        status="PAST_DUE",
+        period_start=now - timedelta(days=20),
+        period_end=now + timedelta(days=10),
+        past_due_since=now - timedelta(days=8),
+        updated_at=now,
     )
+
+
+def test_an_unpaid_plan_starts_nothing(auto: Team, hook: Hook, work: Work) -> None:
+    auto.db.add(overdue(auto))
     auto.db.commit()
     hook("pull_request", changed())
     pass_time(auto.db)
@@ -566,6 +637,121 @@ def test_a_rate_limit_does_not_use_up_a_try(auto: Team, hook: Hook, work: Work) 
     row = auto.db.scalars(select(PullUpdate)).one()
     assert row.attempts == 0
     assert row.due_at is not None and row.due_at > automatic.utcnow() + timedelta(minutes=5)
+
+
+def limited(team: Team, hook: Hook, work: Work, seconds: int = 1800) -> PullUpdate:
+    """A pull request that waits because GitHub said "not before"."""
+    hook("pull_request", changed())
+    team.github.overrides[f"/repos/{REPO}/pulls/7"] = httpx.Response(
+        429, headers={"retry-after": str(seconds)}
+    )
+    pass_time(team.db)
+    assert work() == 0
+    team.db.expire_all()
+    return team.db.scalars(select(PullUpdate)).one()
+
+
+def test_a_push_does_not_shorten_a_rate_limit(auto: Team, hook: Hook, work: Work) -> None:
+    row = limited(auto, hook, work)
+    until = row.due_at
+    for _ in range(2):
+        hook("pull_request", changed("synchronize"))
+        auto.db.expire_all()
+        assert row.due_at == until
+    assert auto.client.get(setting(auto)).json()["skipped"] == []  # it still waits
+
+
+def test_pushes_after_a_long_wait_are_bunched_again(auto: Team, hook: Hook, work: Work) -> None:
+    row = limited(auto, hook, work)
+    now = automatic.utcnow()
+    row.waiting_since, row.due_at = now - timedelta(minutes=30), now + timedelta(seconds=5)
+    auto.db.commit()
+    hook("pull_request", changed("synchronize"))
+    auto.db.expire_all()
+    assert row.due_at is not None and row.due_at > now + timedelta(minutes=1, seconds=50)
+    # And, as always, not forever.
+    row.waiting_since = now - timedelta(minutes=9)
+    auto.db.commit()
+    hook("pull_request", changed("synchronize"))
+    auto.db.expire_all()
+    assert row.due_at == now + timedelta(minutes=1)
+
+
+def test_a_push_while_github_is_asked_starts_a_new_wait(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also after a rate limit, whose mark must be gone by then: else the old answer would count."""
+    row = limited(auto, hook, work)
+    auto.github.overrides.clear()
+    real = automatic._ask_github
+
+    def pushed_meanwhile(*args: Any) -> Any:
+        found = real(*args)
+        with monkeypatch.context() as patch:
+            patch.setattr(automatic, "_ask_github", real)
+            auto.db.execute(text("RESET ROLE"))
+            hook("pull_request", changed("synchronize"))
+            auto.db.execute(text("SET LOCAL ROLE prism_worker"))
+        return found
+
+    monkeypatch.setattr(automatic, "_ask_github", pushed_meanwhile)
+    pass_time(auto.db)
+    assert work() == 0
+    auto.db.expire_all()
+    assert reviews(auto.db) == [] and row.outcome is None
+    assert row.due_at is not None
+    assert timedelta(minutes=1) < row.due_at - automatic.utcnow() <= timedelta(minutes=2)
+
+
+def test_giving_up_is_counted_anew_for_each_push(auto: Team, hook: Hook, work: Work) -> None:
+    row = limited(auto, hook, work)
+    row.waiting_since = automatic.utcnow() - timedelta(hours=7)
+    auto.db.commit()
+    hook("pull_request", changed("synchronize"))
+    pass_time(auto.db)
+    work()
+    assert outcome(auto.db) == "rate-limited" and row.due_at is not None  # goes on trying
+    row.waiting_since = automatic.utcnow() - timedelta(hours=7)
+    auto.db.commit()
+    pass_time(auto.db)
+    work()
+    assert outcome(auto.db) == "github-error" and row.due_at is None  # nobody pushed: the end
+
+
+def test_time_without_a_worker_is_not_counted(auto: Team, hook: Hook, work: Work) -> None:
+    hook("pull_request", changed())
+    auto.db.execute(
+        update(PullUpdate).values(waiting_since=automatic.utcnow() - timedelta(hours=7))
+    )
+    auto.db.commit()
+    assert limited(auto, lambda *_: 204, work).due_at is not None
+
+
+def test_an_event_that_never_arrived_is_sent_again(
+    auto: Team, hook: Hook, work: Work, factory: sessionmaker[Session]
+) -> None:
+    """The API was down when the pull request was opened. GitHub does not repeat by itself."""
+    attempt = {
+        "id": 501,
+        "guid": "g-1",
+        "delivered_at": (automatic.utcnow() - timedelta(minutes=40)).isoformat(),
+        "status_code": 502,
+        "event": "pull_request",
+        "action": "opened",
+        "repository_id": 1001,
+    }
+    auto.github.webhook_attempts = [attempt]
+    with httpx.Client(transport=httpx.MockTransport(auto.github.handler)) as http:
+        assert repeat_missed_events(factory, auto.settings, http) == 1
+        assert auto.github.redelivered == [501]
+        assert hook("pull_request", changed(), delivery="g-1") == 204  # GitHub sends it
+        pass_time(auto.db)
+        assert work() == 1
+        # Switched off again: GitHub is not even asked.
+        assert switch(auto, on=False).status_code == 200
+        before = len(auto.github.requests)
+        assert repeat_missed_events(factory, auto.settings, http) == 0
+        assert len(auto.github.requests) == before
 
 
 def test_an_unexpected_error_stops_neither_the_worker_nor_other_reviews(

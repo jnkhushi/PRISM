@@ -27,6 +27,7 @@ from sqlalchemy import Delete, delete, func, or_, select
 from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from prism.automatic import PULL_ACTIONS, switched_on
 from prism.billing.service import provider_from_settings, reconcile
 from prism.core.config import Settings
 from prism.db.models import (
@@ -37,6 +38,7 @@ from prism.db.models import (
     OAuthLoginState,
     PullUpdate,
     RepoAccess,
+    Repository,
     UsageRecord,
     UserSession,
     WebhookDelivery,
@@ -65,6 +67,11 @@ SOURCE_INTERVAL = timedelta(minutes=5)
 # worse than keeping it for a while: scanners find nothing in an empty folder.
 # ``Settings`` requires the same distance between a scan's time limit and a job's lease.
 SOURCE_MARGIN_SECONDS = 120
+# GitHub keeps failed webhooks for three days. At most 30 requests to list them (3000 attempts) and
+# 50 to repeat some, in one hour.
+MISSED_EVENTS_WINDOW = timedelta(days=3)
+MISSED_EVENTS_PAGES = 30
+MISSED_EVENTS_REPEATED = 50
 # After this many installations in a row without an answer, GitHub itself is the problem.
 MAX_FAILURES_IN_A_ROW = 3
 
@@ -204,6 +211,16 @@ def clean_sources(settings: Settings) -> int:
 # --- Installations ------------------------------------------------------------------------------
 
 
+def _as_app(settings: Settings, http: httpx.Client) -> GitHubRestClient:
+    jwt = create_app_jwt(GitHubAppCredentials.from_settings(settings))
+    return GitHubRestClient(
+        http,
+        api_url=settings.github_api_url,
+        api_version=settings.github_api_version,
+        token=SecretStr(jwt),
+    )
+
+
 def check_installations(
     db: Session, settings: Settings, http: httpx.Client, stop: threading.Event | None = None
 ) -> int:
@@ -216,13 +233,7 @@ def check_installations(
     """
     if not settings.github_app_ready:
         return 0
-    jwt = create_app_jwt(GitHubAppCredentials.from_settings(settings))
-    client = GitHubRestClient(
-        http,
-        api_url=settings.github_api_url,
-        api_version=settings.github_api_version,
-        token=SecretStr(jwt),
-    )
+    client = _as_app(settings, http)
     changes = in_a_row = 0
     first: Exception | None = None
     known = db.scalars(
@@ -261,6 +272,68 @@ def _check_installation(db: Session, client: GitHubRestClient, github_id: int) -
     return suspended_at is not None and mark_suspended(db, github_id, now)
 
 
+# --- Missed pull request events ------------------------------------------------------------------
+
+
+def repeat_missed_events(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    http: httpx.Client,
+    stop: threading.Event | None = None,
+) -> int:
+    """Have GitHub send again the pull request events that never arrived. Returns how many.
+
+    GitHub does not do that by itself. Without it, a pull request that changed while the API was
+    down would get no automatic review. Asks GitHub nothing while no repository has them switched
+    on. An event that did arrive after all is recognised by its GUID and handled once.
+    """
+    if not settings.github_app_ready:
+        return 0
+    with factory() as session:
+        wanted = set(
+            session.scalars(
+                select(Repository.github_repo_id)
+                .join(Installation, Installation.id == Repository.installation_id)
+                .join(Workspace, Workspace.id == Installation.workspace_id)
+                .where(switched_on())
+            ).all()
+        )
+    if not wanted:
+        return 0
+    client = _as_app(settings, http)
+    try:
+        attempts, complete = client.list_webhook_attempts(
+            utcnow() - MISSED_EVENTS_WINDOW, max_pages=MISSED_EVENTS_PAGES
+        )
+    except GitHubApiError as exc:
+        if exc.code == "not_found":  # the App has no webhook
+            return 0
+        raise
+    if not complete:
+        log.warning("too many webhooks to look through; older missed events are not repeated")
+    arrived = {a.guid for a in attempts if 200 <= a.status_code < 300}
+    missed = {
+        a.guid: a.id
+        for a in reversed(attempts)  # oldest event first, by its latest attempt
+        if a.guid not in arrived
+        and a.event == "pull_request"
+        and a.action in PULL_ACTIONS
+        and a.repository_id in wanted
+    }
+    repeated = 0
+    for attempt_id in list(missed.values())[:MISSED_EVENTS_REPEATED]:
+        if stop is not None and stop.is_set():
+            break
+        try:
+            client.redeliver_webhook(attempt_id)
+            repeated += 1
+        except GitHubApiError as exc:
+            if exc.code not in ("malformed", "not_found"):
+                raise
+            log.warning("a missed event could not be repeated: %s", exc)  # too old, for example
+    return repeated
+
+
 # --- One cycle, and when it runs ----------------------------------------------------------------
 
 
@@ -281,10 +354,25 @@ def run_maintenance(
             session.commit()
         counts[name] = count
 
+    github_away = False
+
     def installations() -> None:
-        with http_factory() as http, factory() as session:
-            changes = check_installations(session, settings, http, stop)
-            log.info("installations checked, %d change(s)", changes)
+        nonlocal github_away
+        try:
+            with http_factory() as http, factory() as session:
+                changes = check_installations(session, settings, http, stop)
+        except GitHubApiError as exc:
+            github_away = exc.code in ("unreachable", "rate_limited", "unauthorized")
+            raise
+        log.info("installations checked, %d change(s)", changes)
+
+    def missed_events() -> None:
+        if github_away:
+            return  # it would only wait, too; the events can still be repeated an hour later
+        with http_factory() as http:
+            repeated = repeat_missed_events(factory, settings, http, stop)
+            if repeated:
+                log.info("missed pull request events asked for again: %d", repeated)
 
     def billing() -> None:
         with http_factory() as http:
@@ -297,7 +385,11 @@ def run_maintenance(
         f"deleting old {name}": partial(purge, name, statement)
         for name, statement in _expired(now).items()
     }
-    steps |= {"installation check": installations, "subscription check": billing}
+    steps |= {
+        "installation check": installations,
+        "missed events": missed_events,
+        "subscription check": billing,
+    }
     failed = []
     for name, step in steps.items():
         if stop is not None and stop.is_set():

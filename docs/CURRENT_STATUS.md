@@ -9,7 +9,11 @@ stay as approved on 2026-12-07.
 An owner or admin can switch them on for one repository, through the API only. A `pull_request`
 webhook leaves a note; the worker asks GitHub about the pull request about two minutes after the
 last push and queues a review of that commit, within the same limits as a manual one. A newer push
-replaces an automatic review that has not begun.
+replaces an automatic review that has not begun, unless a limit refuses the newer one.
+
+GitHub does not repeat a webhook that failed. While at least one repository has automatic reviews
+on, the worker asks GitHub every hour for failed `pull_request` webhooks of the last three days and
+has them sent again. It uses the App's own key and needs no further permission.
 
 Tested only with generated events and a simulated GitHub. The development App receives no webhooks,
 so nothing starts by itself there.

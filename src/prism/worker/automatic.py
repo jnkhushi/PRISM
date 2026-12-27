@@ -23,7 +23,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from prism.automatic import switched_on
+from prism.automatic import RATE_LIMITED, switched_on
 from prism.billing.usage import LimitReachedError, count_review, credit_review, take_review
 from prism.core.config import Settings
 from prism.db.models import (
@@ -147,6 +147,9 @@ def _handle(
             _settle(update, "github-error")
             session.commit()
             return True
+        if update.attempts == 0 and update.outcome is None:
+            update.waiting_since = utcnow()  # time spent in PRISM's own queue is not GitHub's fault
+        update.outcome = None
         update.attempts += 1
         held = update.due_at = utcnow() + HOLD
         session.commit()
@@ -201,6 +204,8 @@ def _try_again(update: PullUpdate, problem: _Later) -> bool:
     if update.attempts >= MAX_ATTEMPTS or now - update.waiting_since > GIVE_UP_AFTER:
         _settle(update, "github-error")
         return True
+    if problem.at is not None:
+        update.outcome = RATE_LIMITED
     # At least a moment ahead, whatever GitHub's clock says.
     update.due_at = max(problem.at or now + RETRY_DELAY * update.attempts, now + RETRY_DELAY)
     return False
@@ -286,24 +291,26 @@ def _queue(
     if target is None:
         return "switched-off"
     now = utcnow()
-    replaced_today = _cancel_outdated(session, repository_id, pull, now)
-    if workspace.usage_day == now.date():
-        # The newer commit takes the place of the older one, also in the daily limit.
-        workspace.usage_count = max(0, workspace.usage_count - replaced_today)
-    if session.scalar(
-        select(
-            exists().where(
-                Audit.repository_id == repository_id,
-                Audit.workspace_id == workspace.id,
-                Audit.pr_number == pull.number,
-                Audit.head_sha == pull.head_sha,
-                Audit.status.not_in(("FAILED", "CANCELLED")),
-            )
-        )
-    ):
-        return "already-reviewed"
     try:
-        take_review(session, workspace, now)
+        # All or nothing: when the newer commit may not be reviewed, the older one keeps its place.
+        with session.begin_nested():
+            replaced_today = _cancel_outdated(session, repository_id, pull, now)
+            if workspace.usage_day == now.date():
+                # The newer commit takes the place of the older one, also in the daily limit.
+                workspace.usage_count = max(0, workspace.usage_count - replaced_today)
+            if session.scalar(
+                select(
+                    exists().where(
+                        Audit.repository_id == repository_id,
+                        Audit.workspace_id == workspace.id,
+                        Audit.pr_number == pull.number,
+                        Audit.head_sha == pull.head_sha,
+                        Audit.status.not_in(("FAILED", "CANCELLED")),
+                    )
+                )
+            ):
+                return "already-reviewed"
+            take_review(session, workspace, now)
     except LimitReachedError as exc:
         return exc.code
     audit = Audit(
@@ -343,7 +350,8 @@ def _cancel_outdated(
 ) -> int:
     """Drop automatic reviews of older commits that no worker has begun. A person's stay.
 
-    One that someone is claiming or cancelling at this moment is left to them.
+    One that someone is claiming, cancelling or deleting at this moment is left to them. Deleting
+    locks the review before its job, so this must wait for neither.
 
     Returns how many of them were counted today.
     """
@@ -358,7 +366,7 @@ def _cancel_outdated(
             Job.state == "READY",
             Job.attempts == 0,
         )
-        .with_for_update(of=Job, skip_locked=True)
+        .with_for_update(of=(Job, Audit), skip_locked=True)
     ).all()
     for job, audit in rows:
         job.state = "DONE"
