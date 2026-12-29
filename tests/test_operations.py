@@ -33,6 +33,7 @@ from prism.db.models import (
     WorkerHeartbeat,
     Workspace,
 )
+from prism.worker import main as worker
 from prism.worker.main import run_until_idle
 
 
@@ -317,3 +318,18 @@ def test_worker_finishes_and_exits_when_asked_to_stop(db: Session, settings: Set
     stop.set()
     assert run_until_idle(factory, settings, "w", stop=stop) == 0
     assert db.scalar(select(func.count()).select_from(WorkerHeartbeat)) == 0  # took no new work
+
+
+@pytest.mark.parametrize("moment", ["beat", "start_due_reviews"])
+def test_worker_asked_to_stop_meanwhile_takes_no_review(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings, moment: str
+) -> None:
+    stop = threading.Event()
+    taken: list[str] = []
+    for step in ("beat", "start_due_reviews"):
+        monkeypatch.setattr(
+            worker, step, lambda *_, step=step: stop.set() if step == moment else None
+        )
+    monkeypatch.setattr(worker, "claim_job", lambda *_: taken.append("review"))
+    assert run_until_idle(sessionmaker(), settings, "w", stop=stop) == 0
+    assert stop.is_set() and taken == []

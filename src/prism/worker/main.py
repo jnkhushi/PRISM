@@ -589,13 +589,20 @@ def run_until_idle(
     done = 0
     lease = lease_for(settings)
 
+    def stopping() -> bool:
+        return stop is not None and stop.is_set()
+
     def alive() -> bool:
+        if stopping():
+            return False  # a worker that is going away must not look alive
         beat(factory, worker_id)
-        return stop is None or not stop.is_set()
+        return not stopping()  # asked to stop in the meantime
 
     while alive():
         # Before each review, so that a push is noticed in a busy queue, too.
         settled = start_due_reviews(factory, settings, http_factory, alive)
+        if stopping():  # asking GitHub can take minutes
+            return done
         with factory() as session:
             job_id = claim_job(session, worker_id, lease)
         if job_id is None:
