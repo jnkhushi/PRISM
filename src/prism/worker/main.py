@@ -66,7 +66,12 @@ from prism.review.models import ReviewResult, ScannerRun, StageEvent, Toolchain
 from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.scanners import DockerScannerRunner, RecordedScannerRunner, ScannerRunner
 from prism.review.source import ReviewSource, SourceError, load_fixture
-from prism.worker.automatic import start_due_reviews
+from prism.worker.automatic import (
+    LONGEST_RETRY_DELAY,
+    OUTAGE_GIVE_UP_AFTER,
+    report_sign_in_failure,
+    start_due_reviews,
+)
 from prism.worker.maintenance import Housekeeping
 
 log = logging.getLogger("prism.worker")
@@ -95,6 +100,10 @@ class RetryLaterError(Exception):
         super().__init__(reason)
         self.at = at
         self.free = free  # does not use up an attempt (waiting for a rate limit)
+
+
+class AppSignInError(Exception):
+    """PRISM's own key is refused or unusable. No fault of the review, so it waits for a new one."""
 
 
 def github_http() -> httpx.Client:
@@ -401,7 +410,7 @@ def _rate_limited(until: datetime | None) -> RetryLaterError:
 
 def _token_problem(
     exc: GitHubAppAuthError, settings: Settings, http: httpx.Client, installation_id: int
-) -> SourceError | RetryLaterError:
+) -> SourceError | RetryLaterError | AppSignInError:
     """What to do and say when GitHub gave no usable token."""
     match exc.code:
         case "rate_limited":
@@ -417,8 +426,8 @@ def _token_problem(
                 "was read"
             )
         case "credentials":
-            log.error("GitHub App sign-in failed: %s", exc)
-            return SourceError("PRISM could not sign in to GitHub as its App")
+            report_sign_in_failure(exc)
+            return AppSignInError("PRISM could not sign in to GitHub as its App")
         case "malformed":
             log.error("GitHub App sign-in failed: %s", exc)
             return SourceError("GitHub returned data PRISM does not understand")
@@ -493,6 +502,12 @@ def process_job(
         except RetryLaterError as exc:
             with claim.session() as (session, job, audit):
                 _requeue(session, job, audit, str(exc), exc.at, free=exc.free)
+        except AppSignInError as exc:
+            with claim.session() as (session, job, audit):
+                # As long again as it has lasted, like the automatic reviews.
+                wait = min(max(utcnow() - audit.created_at, RETRY_DELAY), LONGEST_RETRY_DELAY)
+                at = utcnow() + wait
+                _requeue(session, job, audit, str(exc), at, free=True, longest=OUTAGE_GIVE_UP_AFTER)
         except ScannersFailedError as exc:
             # The customer cannot fix this, so the person running PRISM has to see it.
             log.error("review job %s: no scanner finished (%s)", job_id, exc.statuses)
@@ -513,12 +528,19 @@ def process_job(
 
 
 def _requeue(
-    session: Session, job: Job, audit: Audit, reason: str, at: datetime | None, *, free: bool
+    session: Session,
+    job: Job,
+    audit: Audit,
+    reason: str,
+    at: datetime | None,
+    *,
+    free: bool,
+    longest: timedelta = MAX_QUEUE_TIME,
 ) -> None:
     """Try again later, or give up once the attempts or the waiting time are used up."""
     if free:
         job.max_attempts += 1
-    too_old = utcnow() - audit.created_at > MAX_QUEUE_TIME
+    too_old = utcnow() - audit.created_at > longest
     if job.attempts >= job.max_attempts or too_old:
         job.state = "DEAD"
         _fail_audit(session, audit.id, reason)

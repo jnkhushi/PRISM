@@ -169,7 +169,7 @@ after the backup, so repeat those deletions.
 
 | Key | Steps | Effect |
 |---|---|---|
-| GitHub App private key | Create a second key in GitHub, replace the file, `up -d --force-recreate worker`, delete the old key in GitHub | None |
+| GitHub App private key | Create a second key in GitHub, replace the file, `up -d --force-recreate worker`, check that a review runs, delete the old key in GitHub | None |
 | GitHub client secret | Create a new one, update `production.env`, `up -d`, delete the old one | None |
 | Token encryption key | Move the old key to `PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS`, set a new key, raise `…_VERSION` by 1, `up -d`, run `prism-admin rotate-tokens`, then clear `…_PREVIOUS` | None |
 | Session secret | Replace it and `up -d` | Open pages must be reloaded |
@@ -213,6 +213,7 @@ quote a single bad value: do not share it.
 |---|---|
 | Reviews stay QUEUED | Look at the worker's logs; check `PRISM_DOCKER_GID` |
 | "worker not started" in its log | The App's private key is missing, unreadable or not a key. Check `PRISM_GITHUB_APP_KEY_PATH`, owner uid 10002 and mode 400 |
+| "GitHub App sign-in failed" in the worker's log | GitHub refuses the App's key, or its file cannot be used. Check `PRISM_GITHUB_APP_CLIENT_ID`, the key file, that the key is still listed in the App's settings on GitHub, and the server's clock (`timedatectl`). After replacing the file: `up -d --force-recreate worker`. Reviews wait up to three days and go on within 15 minutes. **The health addresses stay green, so watch the log for this** |
 | "no scanner finished" in the worker's log, reviews FAILED | `docker image ls`: is `prism-scanners:0.3.0` there? The health addresses stay green, so watch the log for this |
 | "GitHub App token refused by PRISM" in its log | GitHub gave other permissions or repositories than requested. Run `prism-github-check` before any more reviews |
 | "Review incomplete" | Open the review; it names the scanner or file that failed |

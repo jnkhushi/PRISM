@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -716,8 +717,8 @@ def test_an_unreachable_github_is_asked_again(auto: Team, hook: Hook, work: Work
 
 def test_it_gives_up_after_a_few_tries_and_says_so(auto: Team, hook: Hook, work: Work) -> None:
     hook("pull_request", changed())
-    # An answer, but one that asking again does not change: PRISM's key is not accepted.
-    auto.github.overrides[TOKEN] = httpx.Response(401)
+    # An answer, but one that PRISM does not understand.
+    auto.github.overrides[TOKEN] = httpx.Response(201, text="<html>")
     for _ in range(automatic.MAX_ATTEMPTS):
         assert outcome(auto.db) is None
         pass_time(auto.db)
@@ -756,12 +757,17 @@ def let_pass(team: Team, clock: Clock, work: Work, time: timedelta, step: timede
     return done
 
 
+# GitHub is away, or refuses PRISM's key. Neither is the pull request's fault.
+AWAY = pytest.mark.parametrize("status", [503, 401])
+
+
+@AWAY
 @pytest.mark.parametrize("hours", [0.5, 7, 48])
 def test_an_outage_loses_no_review(
-    auto: Team, hook: Hook, work: Work, clock: Clock, hours: float
+    auto: Team, hook: Hook, work: Work, clock: Clock, hours: float, status: int
 ) -> None:
     hook("pull_request", changed())
-    auto.github.overrides[TOKEN] = httpx.Response(503)
+    auto.github.overrides[TOKEN] = httpx.Response(status)
     step = timedelta(minutes=1 if hours < 1 else 5)
     assert let_pass(auto, clock, work, timedelta(hours=hours), step) == 0
     assert outcome(auto.db) == "unreachable"
@@ -773,11 +779,12 @@ def test_an_outage_loses_no_review(
     assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 1
 
 
+@AWAY
 def test_an_outage_is_asked_about_less_and_less_and_not_forever(
-    auto: Team, hook: Hook, work: Work, clock: Clock
+    auto: Team, hook: Hook, work: Work, clock: Clock, status: int
 ) -> None:
     hook("pull_request", changed())
-    auto.github.overrides[TOKEN] = httpx.Response(503)
+    auto.github.overrides[TOKEN] = httpx.Response(status)
     before = tries(auto)
     let_pass(auto, clock, work, timedelta(hours=1), timedelta(seconds=30))
     first_hour = tries(auto) - before
@@ -804,12 +811,13 @@ def note(team: Team, clock: Clock, number: int = 7) -> None:
     team.db.commit()
 
 
+@AWAY
 def test_an_outage_with_many_waiting_is_no_storm(
-    auto: Team, hook: Hook, work: Work, clock: Clock
+    auto: Team, hook: Hook, work: Work, clock: Clock, status: int
 ) -> None:
     for number in range(1, 31):
         note(auto, clock, number)
-    auto.github.overrides[TOKEN] = httpx.Response(503)
+    auto.github.overrides[TOKEN] = httpx.Response(status)
     clock.now += timedelta(minutes=3)
     before = tries(auto)
     let_pass(auto, clock, work, timedelta(minutes=20), timedelta(seconds=10))
@@ -837,11 +845,38 @@ def test_an_outage_does_not_use_up_the_tries_for_other_errors(
     hook("pull_request", changed())
     auto.github.overrides[TOKEN] = httpx.Response(503)
     let_pass(auto, clock, work, timedelta(hours=7), timedelta(minutes=5))
-    auto.github.overrides[TOKEN] = httpx.Response(401)
+    auto.github.overrides[TOKEN] = httpx.Response(201, text="<html>")
     before = tries(auto)
     let_pass(auto, clock, work, timedelta(hours=1), timedelta(minutes=1))
     assert outcome(auto.db) == "github-error"
     assert tries(auto) - before == automatic.MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize("broken", [None, "not a key"])
+def test_a_key_file_that_is_being_replaced_loses_no_review(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    clock: Clock,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    broken: str | None,
+) -> None:
+    good = auto.settings.github_app_private_key_file
+    assert good is not None
+    replaced = tmp_path / "app.pem"
+    if broken is not None:
+        replaced.write_text(broken, encoding="ascii")
+    auto.settings = auto.settings.model_copy(update={"github_app_private_key_file": replaced})
+    hook("pull_request", changed())
+    assert let_pass(auto, clock, work, timedelta(hours=1), timedelta(minutes=5)) == 0
+    assert outcome(auto.db) == "unreachable"
+    assert "GitHub App sign-in failed" in caplog.text and "client ID" in caplog.text
+    assert "not a key" not in caplog.text
+    # The new key is in place. The worker is not restarted.
+    replaced.write_bytes(good.read_bytes())
+    assert let_pass(auto, clock, work, timedelta(minutes=20), timedelta(minutes=5)) == 1
+    assert reviews(auto.db) == [(SHA_A, "COMPLETED")]
 
 
 # --- One customer's trouble is not another's -----------------------------------------------------
@@ -964,13 +999,14 @@ def test_several_failing_customers_do_not_shut_out_a_healthy_one(
         assert queued(auto, 501) == number
 
 
+@AWAY
 def test_an_outage_for_all_customers_is_no_storm_and_all_resume(
-    auto: Team, clock: Clock, rounds: Rounds
+    auto: Team, clock: Clock, rounds: Rounds, status: int
 ) -> None:
     customers = range(601, 613)
     for customer in customers:
         newcomer(auto, customer)
-        auto.github.overrides[token_of(customer)] = httpx.Response(503)
+        auto.github.overrides[token_of(customer)] = httpx.Response(status)
         note_for(auto, clock, customer, 1, 2, 3)
 
     def asked() -> list[str]:

@@ -45,6 +45,7 @@ from prism.db.models import (
     RepoAccess,
     Report,
     Repository,
+    UsageRecord,
     User,
     UserSession,
     WorkerHeartbeat,
@@ -473,6 +474,41 @@ def test_github_outage_is_retried_then_reported(
     work()
     done = _status(team, audit)
     assert done["status"] == "FAILED" and "not reachable" in done["failure_reason"]
+
+
+def test_a_refused_app_key_costs_no_review(
+    team: Team, db: Session, work: Callable[..., int]
+) -> None:
+    audit = _prepare(team)
+    tokens = "/app/installations/11/access_tokens"
+    team.github.overrides[tokens] = httpx.Response(401)
+    for _ in range(5):  # more often than a review may fail
+        assert work() == 1
+        assert _status(team, audit)["status"] == "QUEUED"
+        assert work() == 0  # not again at once
+        db.execute(update(Job).values(not_before=None))
+    # Asking for it again gives the one that waits, and it counts once.
+    again = team.start()
+    assert (again.status_code, again.json()["id"]) == (200, audit["id"])
+    del team.github.overrides[tokens]
+    assert work() == 1
+    assert _status(team, audit)["status"] == "COMPLETED"
+    assert db.scalar(select(func.count()).select_from(UsageRecord)) == 1
+    assert db.scalar(select(func.count()).select_from(Report)) == 1
+
+
+def test_a_review_that_waits_for_the_app_key_can_be_cancelled(
+    team: Team, db: Session, work: Callable[..., int]
+) -> None:
+    audit = _prepare(team)
+    team.github.overrides["/app/installations/11/access_tokens"] = httpx.Response(401)
+    work()
+    assert team.call("POST", f"/api/audits/{audit['id']}/cancel").status_code == 200
+    team.github.overrides.clear()
+    db.execute(update(Job).values(not_before=None))
+    work()
+    assert _status(team, audit)["status"] == "CANCELLED"
+    assert db.scalar(select(func.count()).select_from(Report)) == 0
 
 
 def test_cancelled_while_running_writes_no_results(

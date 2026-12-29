@@ -224,7 +224,6 @@ LACKING = {**installation(11, "acme"), "permissions": {"contents": "read", "meta
         ),
         ({TOKENS: httpx.Response(404)}, "no longer lets PRISM read this repository"),
         ({TOKENS: httpx.Response(422), INSTALLED: httpx.Response(502)}, "no longer lets PRISM"),
-        ({TOKENS: httpx.Response(401)}, "could not sign in to GitHub as its App"),
         ({TOKENS: token(permissions={**READ, "contents": "write"})}, "other rights"),
         ({TOKENS: token(permissions={"metadata": "read"})}, "other rights"),
         ({TOKENS: token(repositories=[{"id": 1001}, {"id": 1002}])}, "other rights"),
@@ -326,6 +325,63 @@ def test_an_outage_is_retried_then_reported_as_one(
     review(handler=handler)
     assert (rows.audit.status, rows.job.state) == ("FAILED", "DEAD")
     assert rows.audit.failure_reason == "GitHub is not reachable"
+
+
+@pytest.mark.parametrize(
+    ("age", "wait"),
+    [
+        (timedelta(), timedelta(seconds=30)),
+        (timedelta(minutes=5), timedelta(minutes=5)),
+        (timedelta(days=2, hours=23), timedelta(minutes=15)),
+    ],
+)
+def test_a_refused_app_key_keeps_the_review_waiting(
+    gh: FakeGitHub,
+    rows: Rows,
+    review: Callable[..., None],
+    key_file: Path,
+    caplog: pytest.LogCaptureFixture,
+    age: timedelta,
+    wait: timedelta,
+) -> None:
+    gh.overrides[TOKENS] = httpx.Response(401, json={"message": "answer-of-github"})
+    rows.audit.created_at -= age
+    rows.job.attempts = 2  # its last try, which this does not use up
+    with caplog.at_level(logging.DEBUG):
+        review()
+    assert (rows.audit.status, rows.job.state, rows.job.max_attempts) == ("QUEUED", "READY", 3)
+    assert rows.audit.failure_reason is None and rows.credited == 0
+    assert rows.job.not_before is not None
+    assert abs(rows.job.not_before - datetime.now(UTC) - wait) < timedelta(seconds=20)
+    # The operator learns what to do, and nothing secret is written down.
+    (told,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "sign-in failed" in told.getMessage() and "private key file" in told.getMessage()
+    assert "answer-of-github" not in caplog.text and "Bearer" not in caplog.text
+    assert key_file.read_text().splitlines()[1] not in caplog.text
+    # The key works again.
+    gh.overrides[TOKENS] = token()
+    rows.job.state, rows.job.attempts = "RUNNING", 3
+    review()
+    assert (rows.audit.status, rows.job.state) == ("COMPLETED", "DONE")
+
+
+def test_a_refused_app_key_is_not_waited_for_longer_than_three_days(
+    gh: FakeGitHub, rows: Rows, review: Callable[..., None]
+) -> None:
+    gh.overrides[TOKENS] = httpx.Response(401)
+    rows.audit.created_at -= timedelta(days=3, minutes=1)
+    review()
+    assert (rows.audit.status, rows.job.state, rows.credited) == ("FAILED", "DEAD", 1)
+    assert rows.audit.failure_reason == "PRISM could not sign in to GitHub as its App"
+
+
+def test_other_waits_still_end_after_six_hours(
+    gh: FakeGitHub, rows: Rows, review: Callable[..., None]
+) -> None:
+    gh.overrides[TOKENS] = httpx.Response(429)
+    rows.audit.created_at -= timedelta(hours=6, minutes=1)
+    review()
+    assert (rows.audit.status, rows.job.state) == ("FAILED", "DEAD")
 
 
 def test_a_token_that_ran_out_while_reading_is_replaced(

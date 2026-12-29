@@ -52,7 +52,7 @@ RETRY_DELAY = timedelta(minutes=1)
 MAX_ATTEMPTS = 5
 GIVE_UP_AFTER = timedelta(hours=6)  # of rate limits
 # An outage is nobody's fault here and ends by itself. As long as GitHub keeps missed webhooks.
-OUTAGE_GIVE_UP_AFTER = timedelta(days=3)
+OUTAGE_GIVE_UP_AFTER = timedelta(days=3)  # also of a private key that GitHub refuses
 LONGEST_RETRY_DELAY = timedelta(minutes=15)
 # So many customers in a row without an answer, and GitHub itself is the problem.
 OUTAGE_SIGNS = 3
@@ -78,6 +78,17 @@ class _Later(Exception):  # noqa: N818
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def report_sign_in_failure(exc: GitHubAppAuthError) -> None:
+    """Only the operator can put this right. The error names no key, token or answer of GitHub's."""
+    log.error(
+        "GitHub App sign-in failed: %s. Reviews wait for up to %d days and go on by themselves. "
+        "Check the App's client ID, its private key file, that this key still exists in the App's "
+        "settings on GitHub, and this server's clock",
+        exc,
+        OUTAGE_GIVE_UP_AFTER.days,
+    )
 
 
 def start_due_reviews(
@@ -313,10 +324,14 @@ def _ask_github(settings: Settings, http: httpx.Client, target: _Target, number:
             raise _Later(exc.retry_at or utcnow() + RETRY_DELAY) from None
         if exc.code in ("unreachable", "server"):
             raise _Later(unreachable=True) from None
+        if exc.code == "credentials" and isinstance(exc, GitHubAppAuthError):
+            # Says nothing about the pull request, and concerns every customer, as an outage does.
+            report_sign_in_failure(exc)
+            raise _Later(unreachable=True) from None
         log.warning("a changed pull request could not be read: %s", exc)
         if exc.code in ("refused", "forbidden", "not_found"):
             raise _Skip("not-readable") from None
-        raise _Later from None  # for example a wrong key, which the operator can put right
+        raise _Later from None  # for example an answer that PRISM does not understand
     if pull.base_repo_id not in (None, target.github_repo_id):
         raise _Skip("not-readable")  # another repository took over the name
     if pull.state != "open":
