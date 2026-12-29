@@ -83,7 +83,7 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | Review API (`/api/audits/...`) | Reviews of GitHub pull requests, readable only by people who can currently open the repository. Fixture reviews are readable only by the requester. Others get 404. CSRF on every change. Tested against a simulated GitHub. |
 | Workspaces and data control | One workspace per GitHub account, with owners, admins and members; daily limits, cancel, delete, export, disconnect, retention set per workspace |
 | GitHub webhooks | Signed, safe to repeat or reorder, with an hourly check as backup. Tested with generated deliveries, not real ones |
-| Automatic reviews | Off by default, per repository, through the API only: no switch on the pages yet. Reviews a pull request about two minutes after its last push, within the same limits. Never tried on real GitHub |
+| Automatic reviews | Off by default. An owner or admin switches them on for a repository. Reviews a pull request about two minutes after its last push, within the same limits. Never tried on real GitHub |
 | Plans and billing | Monthly review limits, invoices recorded by hand, and online payment through a provider in **test mode only**. No payment account exists: [BILLING.md](docs/BILLING.md) |
 | Database access | The API and worker sign in with limited rights, and row-level security keeps customers apart |
 | Operations | `prism-admin`, production containers in [`deploy/`](deploy), backup and restore, [runbook](docs/RUNBOOK.md). Rehearsed locally, not on a server. |
@@ -254,6 +254,7 @@ All variables are listed with comments in [.env.example](.env.example). Never co
 | `PRISM_GITHUB_OAUTH_REDIRECT_URL`, `PRISM_UI_BASE_URL` | API | OAuth callback, and where users land after sign-in |
 | `PRISM_SESSION_SECRET`, `PRISM_TOKEN_ENCRYPTION_KEY`, `PRISM_SESSION_COOKIE_SECURE` | API | Session HMAC key, token encryption key, and the Secure cookie flag (true outside local http) |
 | `PRISM_GITHUB_WEBHOOK_SECRET` | API | Checks GitHub's webhooks. Optional |
+| `PRISM_TERMS_URL`, `PRISM_PRIVACY_URL`, `PRISM_REFUND_URL` | API | Your published legal pages. Real payments are refused while one is missing |
 | `PRISM_BILLING_*` | API, worker | Payment provider in test mode. Off by default: [BILLING.md](docs/BILLING.md) |
 | `PRISM_SUPPORT_EMAIL` | API | Shown on the Help page |
 | `PRISM_LLM_ENABLED` | API | External model calls. Default `false`. |

@@ -16,7 +16,8 @@ from prism.api.repos import viewable_repo
 from prism.api.schemas import AutomaticReviewsIn, AutomaticReviewsOut, SkippedReviewOut
 from prism.api.sessions import record_audit
 from prism.api.workspaces import open_workspace
-from prism.db.models import Installation, PullUpdate, Repository
+from prism.db.models import Installation, PullUpdate, Repository, WorkspaceMember
+from prism.workspaces import role_rank
 
 router = APIRouter(prefix="/api/repositories/{repo_id}/automatic-reviews", tags=["repositories"])
 
@@ -47,8 +48,10 @@ def _out(viewer: Viewer, repo: Repository, workspace_id: uuid.UUID) -> Automatic
         .order_by(PullUpdate.updated_at.desc())
         .limit(SHOWN)
     ).all()
+    member = viewer.db.get(WorkspaceMember, (workspace_id, viewer.user_id))
     return AutomaticReviewsOut(
         enabled=repo.auto_review_workspace_id == workspace_id,
+        can_change=member is not None and role_rank(member.role) >= role_rank("ADMIN"),
         skipped=[
             SkippedReviewOut(pr_number=s.pr_number, reason=s.outcome or "", at=s.updated_at)
             for s in skipped

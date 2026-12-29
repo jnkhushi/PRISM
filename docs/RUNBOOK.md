@@ -1,12 +1,13 @@
 # Runbook: running PRISM for a customer
 
-Updated 2026-12-28. For the person operating PRISM on one Linux server.
+Updated 2026-12-29. For the person operating PRISM on one Linux server.
 
 **What has been rehearsed:** the whole stack in this guide, on the maintainer's Windows machine
 with Docker Desktop, throwaway keys and a self-signed certificate. That included a sample review,
 signed and forged webhooks, the limited database logins, a backup, and a restore onto an empty
 Postgres server. **What has not:** a real server, a public certificate, a real GitHub App,
-rootless Docker, or moving to a new machine. Rehearse those before a customer connects.
+rootless Docker, moving to a new machine, or the base images as pinned since
+2026-12-29. Rehearse those before a customer connects.
 
 Every `docker compose` command below means:
 
@@ -54,9 +55,11 @@ Needs accounts that do not exist yet: a server, a domain name and a GitHub App.
 6. **Settings.** Copy `deploy/production.env.example` to `deploy/production.env`, fill it in and
    run `chmod 600 deploy/production.env`. PRISM refuses to start with unsafe settings, such as
    short keys or plain http.
-7. **Pin the base images.** In `deploy/Dockerfile` and `deploy/docker-compose.yml`, replace
-   `docker:29-cli`, `python:3.14-slim`, `uv`, `caddy:2` and `postgres:16` with digests
-   (`docker image inspect --format '{{index .RepoDigests 0}}' <image>`). This is not done yet.
+7. **Base images.** They are pinned by digest in `deploy/Dockerfile` and
+   `deploy/docker-compose.yml`, so they never change by themselves, **not even for security fixes**.
+   Renew them monthly and after any serious notice: `docker pull <image>:<tag>`, then
+   `docker image inspect --format '{{index .RepoDigests 0}}' <image>:<tag>`, replace the digest,
+   and update as in §3.
 8. **Build and start.**
 
    ```bash
@@ -118,7 +121,8 @@ PRISM_VERSION=<new tag> docker compose … up -d --build
 
 Use a new `PRISM_VERSION` each time, so the previous image stays available. The worker finishes
 its current review before it stops. To roll back, start the previous version again. If the update
-changed the database, restore the backup too (§4).
+changed the database, restore the backup too (§4). An older version does not start on a newer
+database by itself, and undoing a migration on real data has never been tried.
 
 After changing any scanner version, run `tests/test_scanner_suppression.py`.
 
@@ -126,9 +130,20 @@ After changing any scanner version, run `tests/test_scanner_suppression.py`.
 
 The `backup` service writes one checked file a day and keeps 7 days. If a backup fails, it deletes
 nothing, logs `BACKUP FAILED` and tries again an hour later. **The files sit on the same server.**
-Copy them elsewhere, encrypted, before a customer relies on PRISM. This is not automated. Keep
-`production.env` and the App key in a password manager: without `PRISM_TOKEN_ENCRYPTION_KEY`,
-users must sign in again after a restore.
+Copy them elsewhere, encrypted, before a customer relies on PRISM. Fetch them from another machine
+that you control, so that a break-in on the server cannot delete the copies. For example daily, with
+[age](https://age-encryption.org) and a public key whose private half is not on that machine:
+
+```bash
+ssh <server> "sudo sh -c 'cat \$(ls /var/lib/prism/backups/prism-*.dump | tail -1)'" |
+  age -r <public key> > "prism-$(date -u +%F).dump.age"
+```
+
+**Not tried on a real server.** Afterwards decrypt one copy and restore it, and delete copies as old
+as the retention you promise customers (7 days).
+
+Keep `production.env` and the App key in a password manager: without
+`PRISM_TOKEN_ENCRYPTION_KEY`, users must sign in again after a restore.
 
 Restore into a new database and look at the counts:
 
@@ -180,6 +195,12 @@ it to find the cause.
 Check weekly: disk space (`df -h`), that yesterday's backup exists, and failed reviews in
 `prism-admin metrics`. No alert is set up until you choose and configure a service.
 
+There is no separate error-tracking service: it would receive customers' data. Errors are in the
+logs under their request ID.
+
+Before the first customer, cause each alarm once on purpose: stop the worker, stop Postgres, and take
+the server offline. An alarm nobody has seen working does not count.
+
 Logs: `docker compose … logs --since 1h api worker`. They are JSON, and known tokens and keys are
 removed. Database errors are shortened so that they do not repeat stored values. Logs should contain
 no customer code; report it as a defect if they do. Postgres keeps its own log
@@ -200,6 +221,10 @@ quote a single bad value: do not share it.
 | Disk full | Check backups and Docker images (`docker image prune`) |
 
 ## 8. Security incident
+
+**Serious:** someone could see another customer's data, a key or token left the server, a secret
+appears unmasked in a review, or someone else controls the server. Do steps 1 and 2 at once, before
+looking for the cause. **Not an incident:** a missed or wrong finding, a failed review, a short outage.
 
 1. **Contain.** `docker compose … stop caddy` takes PRISM offline and keeps the evidence.
 2. **Cut off GitHub.** Delete the App's private key and client secret in GitHub. If in doubt,

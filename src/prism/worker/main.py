@@ -196,8 +196,12 @@ def claim_job(session: Session, worker_id: str, lease: timedelta) -> uuid.UUID |
             session.rollback()
             return None
         if job.attempts >= job.max_attempts:
-            job.state = "DEAD"
-            _fail_audit(session, job.audit_id, "the worker stopped during every attempt")
+            cancelled = session.scalar(select(Audit.status).where(Audit.id == job.audit_id))
+            if cancelled == "CANCELLED":  # the worker stopped before it noticed
+                job.state = "DONE"
+            else:
+                job.state = "DEAD"
+                _fail_audit(session, job.audit_id, "the worker stopped during every attempt")
             session.commit()
             continue
         job.state = "RUNNING"

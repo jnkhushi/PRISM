@@ -27,6 +27,9 @@ Read [what it stores](CUSTOMER_SECURITY_OVERVIEW.md) and [what it misses](EVALUA
    Open a finding for the lines, the rule and the reasoning. Mark it *Correct* or *Wrong*: that is
    the most useful thing you can send us. **No findings does not mean the code is secure.**
 6. **Share it.** Export as Markdown or JSON.
+   An owner or admin can also switch on **automatic reviews** under the repository's pull requests.
+   PRISM then reviews a pull request when it is opened, gets new commits or leaves draft. Each review
+   counts towards the plan.
 7. **Add your team.** They sign in with GitHub. Whoever can read a connected repository joins as a
    member and sees only the repositories GitHub lets them read. Owners give roles under Team.
 
@@ -62,5 +65,6 @@ keep deleted data until they expire, 7 days by default.
 | Review failed: the App lacks a permission | An owner of the GitHub account accepts it: Settings → Applications → the PRISM App |
 | Review failed: nothing was checked | No scanner finished. It does not count towards your plan; tell the operator |
 | Monthly limit reached | Plan and billing shows when it starts again |
+| A pull request was not reviewed automatically | The repository's page lists it with the reason |
 
 See [SUPPORT.md](SUPPORT.md).

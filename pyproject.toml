@@ -26,6 +26,7 @@ prism-admin = "prism.admin:main"
 prism-review-fixture = "prism.review.cli:main"
 prism-evaluate = "prism.evaluation.run:main"
 prism-github-check = "prism.github.check:main"
+prism-billing-check = "prism.billing.check:main"
 
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]

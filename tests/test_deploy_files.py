@@ -73,6 +73,26 @@ def test_only_the_worker_holds_the_private_key(services: dict[str, Any]) -> None
         assert holds == (name == "worker"), name
 
 
+def test_every_image_from_elsewhere_is_pinned(services: dict[str, Any]) -> None:
+    dockerfile = (DEPLOY / "Dockerfile").read_text(encoding="utf-8")
+    used = re.findall(r"(?:^FROM |--from=)(\S+)", dockerfile, re.MULTILINE)
+    used += [s["image"] for s in services.values() if "build" not in s]
+    outside = [name for name in used if name != "docker-cli"]
+    assert outside and all(re.search(r"@sha256:[0-9a-f]{64}$", name) for name in outside)
+
+
+def test_no_container_can_use_up_the_servers_memory(services: dict[str, Any]) -> None:
+    unlimited = {name for name, service in services.items() if "mem_limit" not in service}
+    assert unlimited <= {"migrate"}  # runs once and ends
+
+
+def test_every_billing_setting_reaches_the_server(services: dict[str, Any]) -> None:
+    given = services["api"]["environment"]
+    names = {f"PRISM_{n.upper()}" for n in Settings.model_fields if n.startswith("billing_")}
+    names |= {"PRISM_TERMS_URL", "PRISM_PRIVACY_URL", "PRISM_REFUND_URL"}
+    assert names <= set(given)
+
+
 def test_postgres_keeps_rejected_rows_out_of_its_own_log(services: dict[str, Any]) -> None:
     # "terse" leaves out DETAIL, which is where Postgres quotes the whole row.
     assert services["postgres"]["command"] == ["postgres", "-c", "log_error_verbosity=terse"]

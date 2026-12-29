@@ -51,6 +51,7 @@ from prism.db.models import (
     UsageRecord,
     Workspace,
 )
+from prism.reviews import delete_reviews
 from prism.worker import automatic
 from prism.worker.maintenance import purge_expired, repeat_missed_events
 
@@ -84,7 +85,7 @@ def switch(team: Team, on: bool = True, repo_id: str | None = None) -> httpx.Res
 def auto(acme: Team) -> Team:
     """Alice, the owner, switched automatic reviews on."""
     acme.back_to("alice")
-    assert switch(acme).json() == {"enabled": True, "skipped": []}
+    assert switch(acme).json() == {"enabled": True, "can_change": True, "skipped": []}
     return acme
 
 
@@ -132,7 +133,11 @@ def test_an_opened_pull_request_is_reviewed_without_anyone_asking(
     (seen,) = auto.client.get("/api/audits").json()["items"]
     assert (seen["automatic"], seen["requested_by_me"]) == (True, False)
     assert outcome(auto.db) == "queued"
-    assert auto.client.get(setting(auto)).json() == {"enabled": True, "skipped": []}
+    assert auto.client.get(setting(auto)).json() == {
+        "enabled": True,
+        "can_change": True,
+        "skipped": [],
+    }
     assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 1
     assert auto.db.scalar(select(Workspace.usage_count)) == 1
     entry = auto.db.scalars(
@@ -371,6 +376,35 @@ def test_replacing_a_review_that_is_being_deleted_is_no_deadlock(committed: Comm
         worker.commit()  # waited for nothing
         deleting.execute(delete(Audit).where(Audit.id == audit.id))
         deleting.commit()
+    queue.db.rollback()
+    assert queue.db.scalar(select(func.count()).select_from(Job)) == 0
+
+
+def test_deleting_a_review_waits_for_the_worker_that_writes_it(committed: Committed) -> None:
+    """Both lock the job first, so neither can hold what the other needs. Needs real Postgres."""
+    queue = committed.queue
+    job = queue.add("busy", queue.customer("a"))
+    queue.db.commit()
+    audit_id, job_id = job.audit_id, job.id
+    started = threading.Event()
+
+    def remove() -> int:
+        with Session(committed.engine) as session:
+            started.set()
+            count = delete_reviews(session, Audit.id == audit_id)
+            session.commit()
+            return count
+
+    with Session(committed.engine) as worker, ThreadPoolExecutor(1) as pool:
+        worker.scalars(select(Job.id).where(Job.id == job_id).with_for_update()).one()
+        removing = pool.submit(remove)
+        assert started.wait(10)
+        with pytest.raises(TimeoutError):
+            removing.result(timeout=0.5)
+        # The review itself is still free for the worker. A deadlock would end one of the two.
+        worker.execute(update(Audit).where(Audit.id == audit_id).values(status="COMPLETED"))
+        worker.commit()
+        assert removing.result(timeout=10) == 1
     queue.db.rollback()
     assert queue.db.scalar(select(func.count()).select_from(Job)) == 0
 
@@ -1217,3 +1251,89 @@ def test_deleting_the_workspace_deletes_its_notes(auto: Team, hook: Hook) -> Non
     assert auto.db.scalar(select(func.count()).select_from(PullUpdate)) == 0
     assert auto.db.scalar(select(func.count()).select_from(Job)) == 0
     assert auto.db.scalar(select(Repository.auto_review_workspace_id)) is None
+
+
+# --- Deleted, taken over, and slow ---------------------------------------------------------------
+
+
+def test_deleting_a_review_does_not_start_it_again(auto: Team, hook: Hook, work: Work) -> None:
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    work()
+    (seen,) = auto.client.get("/api/audits").json()["items"]
+    assert auto.call("DELETE", f"/api/audits/{seen['id']}").status_code == 204
+    hook("pull_request", changed("reopened"))
+    pass_time(auto.db)
+    assert work() == 0
+    assert reviews(auto.db) == [] and outcome(auto.db) == "already-reviewed"
+    # A new commit is another matter, and so is a person who asks for it.
+    push(auto, SHA_C)
+    hook("pull_request", changed("synchronize"))
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_C, "COMPLETED")]
+
+
+def test_a_review_someone_asked_for_is_not_replaced(auto: Team, hook: Hook, work: Work) -> None:
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    automatic.start_due_reviews(
+        sessionmaker(auto.db.get_bind(), join_transaction_mode="create_savepoint"),
+        auto.settings,
+        lambda: httpx.Client(transport=httpx.MockTransport(auto.github.handler)),
+    )
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
+    joined = auto.start()
+    assert joined.status_code == 200
+    assert (joined.json()["automatic"], joined.json()["requested_by_me"]) == (False, True)
+    push(auto, SHA_C)
+    hook("pull_request", changed("synchronize"))
+    pass_time(auto.db)
+    assert work() == 2
+    assert sorted(reviews(auto.db)) == [(SHA_A, "COMPLETED"), (SHA_C, "COMPLETED")]
+
+
+def test_slow_answers_do_not_hold_up_waiting_reviews(
+    auto: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = iter([0.0, 1.0, 61.0])
+    monkeypatch.setattr(automatic, "monotonic", lambda: next(clock))
+    keys = [(uuid.uuid4(), n) for n in range(5)]
+    monkeypatch.setattr(automatic, "_due", lambda *_: keys)
+    asked: list[Any] = []
+
+    def handle(*args: Any) -> bool:
+        asked.append(args[3])
+        return False
+
+    monkeypatch.setattr(automatic, "_handle", handle)
+    settings = auto.settings
+    assert settings.github_app_ready
+    factory = cast(Any, sessionmaker(auto.db.get_bind()))
+    automatic.start_due_reviews(factory, settings, cast(Any, None))
+    assert asked == keys[:1]
+
+
+def test_time_without_a_worker_is_not_counted_as_githubs_silence(
+    auto: Team, hook: Hook, work: Work
+) -> None:
+    hook("pull_request", changed())
+    now = automatic.utcnow()
+    auto.db.execute(
+        update(PullUpdate).values(
+            waiting_since=now - timedelta(days=4),
+            due_at=now - timedelta(days=4) + timedelta(minutes=5),
+            outcome="unreachable",
+        )
+    )
+    auto.db.commit()
+    auto.github.overrides[TOKEN] = httpx.Response(503)
+    work()
+    auto.db.expire_all()
+    row = auto.db.scalars(select(PullUpdate)).one()
+    assert row.due_at is not None and row.outcome == "unreachable"
+
+
+def test_members_see_the_setting_but_cannot_change_it(auto: Team) -> None:
+    auto.back_to("bob")
+    assert auto.client.get(setting(auto)).json()["can_change"] is False

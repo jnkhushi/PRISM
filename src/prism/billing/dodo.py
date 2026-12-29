@@ -1,8 +1,8 @@
 """Dodo Payments adapter (hosted checkout, merchant of record).
 
-Written from the provider's API reference and OpenAPI files, read on 2026-12-15:
-https://docs.dodopayments.com/api-reference and .../developer-resources/webhooks. It has not
-run against the real service yet: that needs an account, which the project owner must open.
+Written from the provider's API reference and OpenAPI files, read on 2026-12-15 and again on
+2026-12-29: https://docs.dodopayments.com/api-reference and .../developer-resources/webhooks. It
+has not run against the real service yet: that needs an account, which the project owner must open.
 ``docs/BILLING.md`` lists what to check in test mode first.
 
 Webhooks follow the Standard Webhooks specification: HMAC-SHA256 over ``id.timestamp.body``.
@@ -34,6 +34,8 @@ from prism.billing.provider import (
 
 TEST_HOST = "https://test.dodopayments.com"
 LIVE_HOST = "https://live.dodopayments.com"
+LIVE_NAME = "dodo"
+TEST_NAME = "dodo_test"
 TIMEOUT_SECONDS = 15.0
 WEBHOOK_TOLERANCE_SECONDS = 300
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
@@ -79,13 +81,52 @@ class _Payment(_Model):
     status: str | None = None
     total_amount: int = Field(ge=0)
     currency: str = Field(min_length=3, max_length=3)
+    refund_status: str | None = None
+    dispute_status: str | None = None
     created_at: AwareDatetime
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    def outcome(self) -> str:
+        if self.status != "succeeded":
+            return "FAILED"
+        # A lost or accepted dispute gives the money back as a full refund does.
+        if self.refund_status == "full" or self.dispute_status in (
+            "dispute_lost",
+            "dispute_accepted",
+        ):
+            return "REFUNDED"
+        return "PARTIAL" if self.refund_status == "partial" else "PAID"
+
+
+class _PaymentOwner(_Model):
+    subscription_id: str | None = None
+
+
+class _Price(_Model):
+    type: str
+    price: int | None = None
+    currency: str | None = None
+    payment_frequency_count: int | None = None
+    payment_frequency_interval: str | None = None
+    trial_period_days: int = 0
+
+
+class Product(_Model):
+    """What the provider would charge for one product."""
+
+    product_id: str
+    price: _Price
+
+
+class Endpoint(_Model):
+    """Where the provider sends its webhooks."""
+
+    url: str
+    disabled: bool | None = None
+    filter_types: list[str] | None = None
+
 
 class DodoBilling:
-    name = "dodo"
-
     def __init__(
         self,
         http: httpx.Client,
@@ -101,6 +142,7 @@ class DodoBilling:
         self._products = dict(products)  # plan -> product ID
         self._clock = clock
         self.test_mode = api_key.get_secret_value().startswith("dodo_test_")
+        self.name = TEST_NAME if self.test_mode else LIVE_NAME
         self._base = TEST_HOST if self.test_mode else LIVE_HOST
 
     def plans(self) -> tuple[str, ...]:
@@ -177,7 +219,7 @@ class DodoBilling:
         return [
             Payment(
                 reference=p.payment_id,
-                paid=p.status == "succeeded",
+                status=p.outcome(),
                 amount_minor=p.total_amount,
                 currency=p.currency.upper(),
                 at=p.created_at.astimezone(UTC),
@@ -185,6 +227,20 @@ class DodoBilling:
             for p in self._payments(subscription_id)
             if p.status in ("succeeded", "failed")
         ]
+
+    def subscription_of(self, payment_id: str) -> str | None:
+        raw = self._call("GET", f"/payments/{_id(payment_id)}")
+        return _parse(_PaymentOwner, raw).subscription_id
+
+    def product(self, product_id: str) -> Product:
+        return _parse(Product, self._call("GET", f"/products/{_id(product_id)}"))
+
+    def endpoints(self) -> list[Endpoint]:
+        """The registered webhooks, the first 100 of them."""
+        items = self._call("GET", "/webhooks", params={"limit": "100"}).get("data")
+        if not isinstance(items, list):
+            raise BillingError("the payment provider returned an unknown list", temporary=False)
+        return [_parse(Endpoint, item) for item in items]
 
     # --- Webhooks ------------------------------------------------------------------------------
 
@@ -205,10 +261,17 @@ class DodoBilling:
             raise BadSignatureError from None
         data = event.get("data") if isinstance(event, dict) else None
         kind = str(event.get("type", "")) if isinstance(event, dict) else ""
-        found = data.get("subscription_id") if isinstance(data, dict) else None
-        relevant = kind.startswith(("subscription.", "payment."))
-        valid = isinstance(found, str) and ID_RE.fullmatch(found) is not None
-        return WebhookEvent(delivery_id, kind[:64], found if relevant and valid else None)
+
+        def named(field: str) -> str | None:
+            found = data.get(field) if isinstance(data, dict) else None
+            return found if isinstance(found, str) and ID_RE.fullmatch(found) else None
+
+        return WebhookEvent(
+            delivery_id,
+            kind[:64],
+            named("subscription_id") if kind.startswith(("subscription.", "payment.")) else None,
+            named("payment_id") if kind.startswith(("refund.", "dispute.")) else None,
+        )
 
     # --- Plumbing ------------------------------------------------------------------------------
 

@@ -156,7 +156,7 @@ def route(client: PrismApi, me: MeResponse) -> None:
         bad_link()
         return
     if raw_pr is None:
-        pulls_view(client, repo_id)
+        pulls_view(client, me, repo_id)
         return
     number = _parse_pr(raw_pr)
     if number is None:
@@ -522,7 +522,7 @@ def _repo_table(repos: RepositoriesResponse) -> dict[str, list[Any]]:
     }
 
 
-def pulls_view(client: PrismApi, repo_id: uuid.UUID) -> None:
+def pulls_view(client: PrismApi, me: MeResponse, repo_id: uuid.UUID) -> None:
     if st.button("Repositories", key="back", type="tertiary", icon=":material/arrow_back:"):
         go()
     try:
@@ -538,6 +538,7 @@ def pulls_view(client: PrismApi, repo_id: uuid.UUID) -> None:
         st.code(pulls.full_name, language=None)
     if not pulls.items:
         ui.empty_state("No open pull requests", "There is nothing to review in this repository.")
+        _automatic_reviews(client, me, repo_id)
         return
     if pulls.truncated:
         ui.notice("Showing the first 100", "This repository has more open pull requests.", "warn")
@@ -580,6 +581,64 @@ def pulls_view(client: PrismApi, repo_id: uuid.UUID) -> None:
                     go(repo=str(repo_id), pr=str(pull.number))
     with st.expander("Table view"):
         st.dataframe(_pull_table(pulls), hide_index=True, width="stretch")
+    _automatic_reviews(client, me, repo_id)
+
+
+# Why the latest change of a pull request got no review (outcomes of prism.worker.automatic).
+SKIPPED = {
+    "draft": "It is a draft",
+    "closed": "It was closed",
+    "too-large": "It changes too many files",
+    "not-readable": "GitHub did not let PRISM read it",
+    "switched-off": "Automatic reviews were off",
+    "github-error": "GitHub gave no usable answer",
+    "review-limit": "The daily limit was reached",
+    "plan-limit": "The plan's reviews are used up",
+    "payment-overdue": "A payment is overdue",
+}
+
+
+def _automatic_reviews(client: PrismApi, me: MeResponse, repo_id: uuid.UUID) -> None:
+    """Whether reviews start by themselves here. The API decides who may change it."""
+    if get_ui_settings().demo_mode:
+        return
+    try:
+        setting = client.automatic_reviews(repo_id)
+    except ApiError as exc:
+        ui.notice("Automatic reviews could not be loaded", exc.detail or exc.title, "warn")
+        return
+    ui.section(
+        "Automatic reviews",
+        "PRISM reviews a pull request when it is opened, gets new commits or leaves draft. Each "
+        "review counts towards the plan.",
+    )
+    with st.container(horizontal=True, vertical_alignment="center"):
+        ui.badges(("On", "ok") if setting.enabled else ("Off", "neutral"))
+        if setting.can_change:
+            if setting.enabled:
+                pressed = st.button("Switch off", key="automatic")
+            else:
+                pressed = st.button("Switch on", key="automatic")
+            if pressed:
+                try:
+                    client.set_automatic_reviews(repo_id, not setting.enabled, me.csrf_token)
+                except ApiError as exc:
+                    ui.notice(exc.title, exc.detail or "Nothing was changed.", "danger")
+                else:
+                    st.rerun()
+        else:
+            st.caption("An owner or admin of the workspace can change this.")
+    if setting.enabled and setting.skipped:
+        with st.expander("Changes that were not reviewed"):
+            st.dataframe(
+                {
+                    "Pull request": [s.pr_number for s in setting.skipped],
+                    "Reason": [SKIPPED.get(s.reason, "Unknown") for s in setting.skipped],
+                    "When": [_ago(s.at) for s in setting.skipped],
+                },
+                hide_index=True,
+                width="stretch",
+            )
 
 
 def _latest_reviews(client: PrismApi, repo_id: uuid.UUID) -> dict[int, AuditOut]:

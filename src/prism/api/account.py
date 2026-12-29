@@ -45,6 +45,7 @@ from prism.db.models import (
     WorkspaceMember,
 )
 from prism.github.user_oauth import revoke_grant
+from prism.reviews import delete_reviews
 from prism.workspaces import owner_count
 
 router = APIRouter(prefix="/api", tags=["account"])
@@ -102,8 +103,7 @@ def delete_repository_reviews(
     repo = viewable_repo(
         db, viewer.user_id, repo_id, viewer.factory, viewer.settings, minimum="admin"
     )
-    result = db.execute(delete(Audit).where(*_repo_reviews(db, repo)))
-    count = int(result.rowcount)  # type: ignore[attr-defined]
+    count = delete_reviews(db, *_repo_reviews(db, repo))
     record_audit(
         db,
         "repository.delete_reviews",
@@ -215,6 +215,9 @@ def about(auth: AuthDep, settings: SettingsDep) -> AboutOut:
         version=__version__,
         support_email=settings.support_email,
         reviews_possible=settings.github_reviews_possible,
+        terms_url=settings.terms_url,
+        privacy_url=settings.privacy_url,
+        refund_url=settings.refund_url,
     )
 
 
@@ -261,7 +264,7 @@ def delete_account(
     user_id = auth.user.id
     _not_the_last_payer(db, user_id)
     revoked = disconnect_github(db, keys, settings, http, user_id)
-    db.execute(delete(Audit).where(Audit.requested_by == user_id, Audit.source == "FIXTURE"))
+    delete_reviews(db, Audit.requested_by == user_id, Audit.source == "FIXTURE")
     db.execute(delete(User).where(User.id == user_id))
     record_audit(
         db,

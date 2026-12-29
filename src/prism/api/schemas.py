@@ -67,6 +67,7 @@ class SkippedReviewOut(BaseModel):
 
 class AutomaticReviewsOut(BaseModel):
     enabled: bool
+    can_change: bool  # an owner or admin of the workspace
     # Pull requests whose latest change was not reviewed, newest first.
     skipped: list[SkippedReviewOut]
 
@@ -386,7 +387,7 @@ class SubscriptionOut(BaseModel):
 
 class InvoiceOut(BaseModel):
     reference: str
-    status: Literal["PAID", "FAILED", "DUE"]
+    status: Literal["PAID", "FAILED", "DUE", "REFUNDED", "PARTIAL"]
     amount_minor: int
     currency: str
     issued_at: datetime
@@ -400,6 +401,8 @@ class BillingOut(BaseModel):
     plans: list[PlanOut]
     subscription: SubscriptionOut | None
     invoices: list[InvoiceOut]
+    terms_url: str | None = None
+    refund_url: str | None = None
 
 
 class PlanChoice(BaseModel):
@@ -416,6 +419,9 @@ class AboutOut(BaseModel):
     version: str
     support_email: str | None
     reviews_possible: bool
+    terms_url: str | None = None
+    privacy_url: str | None = None
+    refund_url: str | None = None
 
 
 class DeletedOut(BaseModel):

@@ -34,6 +34,7 @@ from prism.admin import AdminError, _parser, run
 from prism.api.billing import get_billing
 from prism.api.sessions import utcnow
 from prism.billing.dodo import DodoBilling, sign
+from prism.billing.plans import read_price
 from prism.billing.provider import BadSignatureError, BillingError
 from prism.billing.service import reconcile, sync
 from prism.billing.usage import add_months, month_window
@@ -95,6 +96,10 @@ class FakeDodo:
         if self.down:
             return httpx.Response(503)
         path, method = request.url.path, request.method
+        if path.startswith("/payments/"):
+            owner = {p["payment_id"]: s for s, all_ in self.payments.items() for p in all_}
+            found = owner.get(path.removeprefix("/payments/"))
+            return httpx.Response(200 if found else 404, json={"subscription_id": found})
         body = json.loads(request.content) if request.content else {}
         if path == "/checkouts":
             url = "https://test.checkout.dodopayments.com/session/cks_1"
@@ -154,11 +159,13 @@ def billing(team: Team, path: str = "", method: str = "GET", **kwargs: Any) -> A
 
 def notify(
     team: Team,  # noqa: F811
-    sub_id: str = "sub_1",
+    sub_id: str | None = "sub_1",
     kind: str = "subscription.active",
     delivery: str = "evt_1",
+    **data: str,
 ) -> int:
-    body = json.dumps({"type": kind, "data": {"subscription_id": sub_id}}).encode()
+    named = {"subscription_id": sub_id} if sub_id else {}
+    body = json.dumps({"type": kind, "data": named | data}).encode()
     stamp = str(int(time.time()))
     response = team.client.post(
         "/api/webhooks/billing",
@@ -362,7 +369,7 @@ def test_unknown_plans_cannot_be_bought(shop: Team, plan: str) -> None:
 def test_a_plan_without_a_price_cannot_be_bought(shop: Team) -> None:
     app: Any = shop.client.app
     app.state.settings = shop.settings
-    assert [p["can_buy"] for p in billing(shop).json()["plans"]] == [False, False]
+    assert not any(p["can_buy"] for p in billing(shop).json()["plans"])
     assert billing(shop, "/checkout", "POST", json={"plan": "team"}).status_code == 422
 
 
@@ -544,6 +551,14 @@ def test_customers_are_only_sent_to_the_providers_own_site(url: str | None) -> N
         provider.checkout_url(uuid.uuid4(), "team", "https://prism.example/")
 
 
+PUBLISHED = {
+    "terms_url": "https://prism.example/terms",
+    "privacy_url": "https://prism.example/privacy",
+    "refund_url": "https://prism.example/refunds",
+    "support_email": "help@prism.example",
+}
+
+
 # --- Safety switches -----------------------------------------------------------------------------
 
 
@@ -565,7 +580,30 @@ def test_live_keys_are_refused_until_live_billing_is_approved() -> None:
     with pytest.raises(ValidationError, match="not approved") as caught:
         _billing_settings(billing_api_key=live)
     assert live not in str(caught.value)
-    assert _billing_settings(billing_api_key=live, billing_live_approved=True)
+    with pytest.raises(ValidationError, match="PRISM_TERMS_URL, PRISM_PRIVACY_URL"):
+        _billing_settings(billing_api_key=live, billing_live_approved=True)
+    assert _billing_settings(billing_api_key=live, billing_live_approved=True, **PUBLISHED)
+
+
+@pytest.mark.parametrize(
+    "price", ["10 dollars", "USD 10", "usd 10 per month", "JPY 5.00 per month"]
+)
+def test_a_price_nobody_can_compare_is_refused(price: str) -> None:
+    with pytest.raises(ValidationError, match="must look like"):
+        _billing_settings(billing_price_team=price)
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("USD 29 per month", ("USD", 2900)),
+        ("USD 9.50 per month", ("USD", 950)),
+        ("JPY 500 per month", ("JPY", 500)),
+        ("USD 9.5 per month", None),
+    ],
+)
+def test_prices_are_read_in_the_smallest_unit(text: str, value: tuple[str, int] | None) -> None:
+    assert read_price(text) == value
 
 
 @pytest.mark.parametrize(
@@ -636,3 +674,126 @@ def test_operator_can_replace_a_missing_owner(acme: Team) -> None:  # noqa: F811
     assert billing(acme).status_code == 200
     with pytest.raises(AdminError):
         _admin(acme.db, acme.settings, "set-role", "acme", "nobody", "OWNER")
+
+
+# --- Refunds, unfinished purchases, and the step from test mode to real payments -----------------
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        ({"refund_status": "full"}, "REFUNDED"),
+        ({"refund_status": "partial"}, "PARTIAL"),
+        ({"dispute_status": "dispute_lost"}, "REFUNDED"),
+        ({"dispute_status": "dispute_opened"}, "PAID"),
+        ({"dispute_status": "dispute_won"}, "PAID"),
+    ],
+)
+def test_a_refund_after_the_end_reaches_the_history(
+    shop: Team, dodo: FakeDodo, change: dict[str, str], shown: str
+) -> None:
+    dodo.subscribe(workspace_id(shop))
+    notify(shop)
+    dodo.subscriptions["sub_1"]["status"] = "cancelled"
+    notify(shop, kind="subscription.cancelled", delivery="evt_2")
+    dodo.payments["sub_1"][0] |= change
+    # Such an event names the payment only.
+    kind = "refund.succeeded" if "refund_status" in change else "dispute.lost"
+    assert notify(shop, None, kind, "evt_3", payment_id="pay_sub_1") == 204
+    (invoice,) = billing(shop).json()["invoices"]
+    assert (invoice["status"], invoice["amount_minor"]) == (shown, 1234)
+
+
+def test_an_unfinished_purchase_blocks_only_for_a_while(shop: Team, dodo: FakeDodo) -> None:
+    ws = workspace_id(shop)
+    dodo.subscribe(ws, status="pending", previous_billing_date=datetime.now(UTC).isoformat())
+    notify(shop)
+    assert billing(shop, "/checkout", "POST", json={"plan": "team"}).status_code == 409
+    long_ago = utcnow() - timedelta(hours=2)
+    shop.db.execute(update(Subscription).values(period_start=long_ago))
+    shop.db.commit()
+    assert billing(shop, "/checkout", "POST", json={"plan": "team"}).status_code == 200
+    # The second attempt was paid: it counts, and the first one is not a duplicate of it.
+    dodo.subscribe(ws, "growth", "sub_2")
+    notify(shop, "sub_2", delivery="evt_2")
+    found = subscription(shop)
+    assert found is not None and (found.provider_subscription_id, found.status) == (
+        "sub_2",
+        "ACTIVE",
+    )
+    actions = shop.db.scalars(select(AuditLogEntry.action)).all()
+    assert "billing.duplicate_subscription" not in actions
+
+
+def test_both_payments_of_a_double_purchase_are_shown(shop: Team, dodo: FakeDodo) -> None:
+    ws = workspace_id(shop)
+    dodo.subscribe(ws)
+    notify(shop)
+    dodo.subscribe(ws, "growth", "sub_2")
+    notify(shop, "sub_2", delivery="evt_2")
+    shown = {i["reference"] for i in billing(shop).json()["invoices"]}
+    assert shown == {"pay_sub_1", "pay_sub_2"}
+
+
+def _live(dodo: FakeDodo) -> DodoBilling:
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "live.dodopayments.com"
+        request.url = request.url.copy_with(host="test.dodopayments.com")
+        request.headers["Authorization"] = f"Bearer {KEY.get_secret_value()}"
+        return dodo.handler(request)
+
+    return DodoBilling(
+        httpx.Client(transport=httpx.MockTransport(answer)),
+        api_key=SecretStr("dodo_live_" + "k" * 12),
+        webhook_secret=WEBHOOK_SECRET,
+        products=PRODUCTS,
+    )
+
+
+def test_what_was_bought_in_test_mode_is_worth_nothing_afterwards(
+    shop: Team, dodo: FakeDodo
+) -> None:
+    ws = workspace_id(shop)
+    dodo.subscribe(ws)
+    notify(shop)
+    live_dodo = FakeDodo()
+    live = _live(live_dodo)
+    app: Any = shop.client.app
+    app.dependency_overrides[get_billing] = lambda: live
+    # Even before the first hourly check, the test purchase neither blocks nor can be managed.
+    page = billing(shop).json()
+    assert (page["test_mode"], page["invoices"]) == (False, [])
+    assert billing(shop, "/portal", "POST").status_code == 409
+    assert billing(shop, "/cancel", "POST").status_code == 409
+    assert billing(shop, "/checkout", "POST", json={"plan": "team"}).status_code == 200
+    assert reconcile(shop.db, live, utcnow()) == 0
+    assert billing(shop).json()["usage"]["plan"] == "evaluation"
+    live_dodo.subscribe(ws, "growth", "sub_live")
+    sync(shop.db, live, "sub_live", utcnow())
+    shop.db.commit()
+    page = billing(shop).json()
+    assert page["usage"]["plan"] == "growth"
+    assert [i["reference"] for i in page["invoices"]] == ["pay_sub_live"]
+
+
+def test_a_real_subscription_survives_a_switch_back_to_test_mode(
+    shop: Team, dodo: FakeDodo, provider: DodoBilling
+) -> None:
+    dodo.subscribe(workspace_id(shop))
+    sync(shop.db, _live(dodo), "sub_1", utcnow())
+    shop.db.commit()
+    reconcile(shop.db, provider, utcnow())
+    found = subscription(shop)
+    assert found is not None and (found.provider, found.status) == ("dodo", "ACTIVE")
+    assert billing(shop, "/checkout", "POST", json={"plan": "team"}).status_code == 409
+
+
+def test_the_legal_pages_are_linked(shop: Team) -> None:
+    app: Any = shop.client.app
+    app.state.settings = app.state.settings.model_copy(update=PUBLISHED)
+    page = billing(shop).json()
+    assert (page["terms_url"], page["refund_url"]) == (
+        PUBLISHED["terms_url"],
+        PUBLISHED["refund_url"],
+    )
+    assert shop.client.get("/api/about").json()["privacy_url"] == PUBLISHED["privacy_url"]

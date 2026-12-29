@@ -119,7 +119,7 @@ Rules: only `VERIFIED` and `NEEDS_HUMAN_REVIEW` (the latter explicitly labelled)
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/webhooks/github` | HMAC-verified, each delivery handled once. Installation, repository and authorization events take access away. `pull_request` (opened, synchronize, reopened, ready_for_review) asks the worker to look at that pull request |
-| GET | `/api/repositories/{repo_id}/automatic-reviews` | `{ "enabled": bool, "skipped": [{ "pr_number", "reason", "at" }] }`: pull requests whose latest change was not reviewed. Anyone who can read the repository |
+| GET | `/api/repositories/{repo_id}/automatic-reviews` | `{ "enabled": bool, "can_change": bool, "skipped": [{ "pr_number", "reason", "at" }] }`: pull requests whose latest change was not reviewed. Anyone who can read the repository |
 | PUT | `/api/repositories/{repo_id}/automatic-reviews` | Body `{ "enabled": bool }`. Workspace owners and admins. Recorded in the activity log |
 
 Reasons: `draft`, `closed`, `too-large`, `switched-off`, `review-limit`, `plan-limit`, `payment-overdue`, `not-readable` (GitHub refuses access), `github-error` (gave up after several tries).

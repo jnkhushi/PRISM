@@ -7,19 +7,23 @@ behind. The hourly ``reconcile`` runs the same function, so a lost webhook heals
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from prism.billing.dodo import DodoBilling
+from prism.billing.dodo import TEST_NAME, DodoBilling
 from prism.billing.provider import BillingError, BillingProvider, SubscriptionState
 from prism.core.config import Settings
 from prism.db.models import AuditLogEntry, Invoice, Subscription, Workspace
 
 log = logging.getLogger("prism.billing")
+
+# Someone who left the payment page can start again after this long. Until then the first payment
+# may still arrive, and a second one would be charged as well.
+UNFINISHED_BLOCKS = timedelta(hours=1)
 
 
 def provider_from_settings(settings: Settings, http: httpx.Client) -> BillingProvider | None:
@@ -30,12 +34,11 @@ def provider_from_settings(settings: Settings, http: httpx.Client) -> BillingPro
         or settings.billing_webhook_secret is None
     ):
         return None
-    products = {"team": settings.billing_product_team, "growth": settings.billing_product_growth}
     return DodoBilling(
         http,
         api_key=settings.billing_api_key,
         webhook_secret=settings.billing_webhook_secret,
-        products={plan: product for plan, product in products.items() if product},
+        products=settings.billing_products,
     )
 
 
@@ -46,6 +49,20 @@ def is_live(subscription: Subscription | None) -> bool:
         and subscription.provider != "manual"
         and subscription.status in ("PENDING", "ACTIVE", "PAST_DUE", "PAUSED")
     )
+
+
+def is_leftover(subscription: Subscription, provider: BillingProvider) -> bool:
+    """Bought in test mode, on a server that takes real payments now. Nobody paid for it."""
+    return subscription.provider == TEST_NAME and not provider.test_mode
+
+
+def blocks_purchase(
+    subscription: Subscription | None, provider: BillingProvider, now: datetime
+) -> bool:
+    """Whether buying a plan now could charge this customer twice."""
+    if subscription is None or not is_live(subscription) or is_leftover(subscription, provider):
+        return False
+    return subscription.status != "PENDING" or now - subscription.period_start < UNFINISHED_BLOCKS
 
 
 def lock_workspace(db: Session, workspace_id: uuid.UUID) -> Workspace | None:
@@ -69,17 +86,19 @@ def sync(
         return None
     state = provider.fetch(subscription_id)
     current = db.get(Subscription, workspace_id, populate_existing=True)
-    if current is not None and current.provider_subscription_id != subscription_id:
-        if state.status in ("ENDED", "PENDING"):
-            return workspace_id  # an old or unfinished one; the current one counts
-        if is_live(current):
-            # Two paid subscriptions. Keep the first and make it visible: someone must refund.
-            log.error("workspace %s has a second live subscription", workspace_id)
-            _log(db, "billing.duplicate_subscription", workspace_id, outcome="failure")
-            return workspace_id
-    _store(db, provider, workspace_id, current, state, now)
+    if current is None or current.provider_subscription_id == subscription_id:
+        _store(db, provider, workspace_id, current, state, now)
+    elif state.status in ("ENDED", "PENDING"):
+        pass  # an old or unfinished one; the current one counts
+    elif is_live(current) and current.status != "PENDING" and not is_leftover(current, provider):
+        # Two paid subscriptions. Keep the first and make it visible: someone must refund.
+        log.error("workspace %s has a second live subscription", workspace_id)
+        _log(db, "billing.duplicate_subscription", workspace_id, outcome="failure")
+    else:
+        _store(db, provider, workspace_id, current, state, now)
+    # Whichever subscription counts, the history shows every payment that was made.
     for payment in provider.payments(subscription_id):
-        values = {"status": "PAID" if payment.paid else "FAILED"}
+        values = {"status": payment.status}
         db.execute(
             pg_insert(Invoice)
             .values(
@@ -140,6 +159,14 @@ def _log(
 
 def reconcile(db: Session, provider: BillingProvider, now: datetime) -> int:
     """Ask again about every subscription that may still change. Commits one at a time."""
+    if not provider.test_mode:
+        # The first run after test mode was switched off: what was bought there gives nothing now.
+        db.execute(
+            update(Subscription)
+            .where(Subscription.provider == TEST_NAME, Subscription.status != "ENDED")
+            .values(status="ENDED", updated_at=now)
+        )
+        db.commit()
     ids = db.scalars(
         select(Subscription.provider_subscription_id).where(
             Subscription.provider == provider.name,

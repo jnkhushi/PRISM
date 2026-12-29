@@ -16,9 +16,10 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 
 import httpx
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -56,6 +57,8 @@ LONGEST_RETRY_DELAY = timedelta(minutes=15)
 # So many customers in a row without an answer, and GitHub itself is the problem.
 OUTAGE_SIGNS = 3
 MAX_PER_ROUND = 20
+# Waiting reviews go on after this long, however slowly GitHub answers about the changed ones.
+ROUND_SECONDS = 60.0
 
 QUEUED = "queued"
 Key = tuple[uuid.UUID, int]  # repository and pull request number
@@ -87,15 +90,17 @@ def start_due_reviews(
 
     One each, so that a customer with hundreds of them does not keep the others waiting. Nor does
     one for whose pull requests GitHub gives no answer: that delays only their own.
-    ``alive`` is called before each one and says whether to go on.
+    ``alive`` is called before each one and says whether to go on. A round also ends after
+    ``ROUND_SECONDS``; whoever is left comes first in the next one.
     """
     if not settings.github_app_ready:
         return 0
     with factory() as session:
         keys = _due(session, utcnow())
     settled = unanswered = 0
+    started = monotonic()
     for key in keys:
-        if not alive():
+        if monotonic() - started >= ROUND_SECONDS or not alive():
             break
         try:
             settled += _handle(factory, settings, http_factory, key)
@@ -160,8 +165,12 @@ def _handle(
             _settle(update, "github-error")
             session.commit()
             return True
+        # Time spent in PRISM's own queue, or while no worker ran, is not GitHub's fault.
+        now = utcnow()
         if update.attempts == 0 and update.outcome is None:
-            update.waiting_since = utcnow()  # time spent in PRISM's own queue is not GitHub's fault
+            update.waiting_since = now
+        elif update.due_at is not None:
+            update.waiting_since += now - update.due_at
         before = update.outcome
         update.outcome = None
         update.attempts += 1
@@ -199,7 +208,7 @@ def _handle(
                 raise problem
             return done
         if pull is not None:
-            skip = _queue(session, workspace, key[0], pull) if workspace else "switched-off"
+            skip = _queue(session, workspace, update, pull) if workspace else "switched-off"
         _settle(update, skip or "github-error")
         session.commit()
         log.info("automatic review of a pull request: %s", update.outcome)
@@ -329,10 +338,9 @@ def _lock_workspace(session: Session, repository_id: uuid.UUID) -> Workspace | N
     ).first()
 
 
-def _queue(
-    session: Session, workspace: Workspace, repository_id: uuid.UUID, pull: PullDetail
-) -> str:
+def _queue(session: Session, workspace: Workspace, update: PullUpdate, pull: PullDetail) -> str:
     """Queue a review of exactly this commit. ``workspace`` is locked. Returns the outcome."""
+    repository_id = update.repository_id
     target = _target(session, repository_id)  # asked again: GitHub's answer took a moment
     if target is None:
         return "switched-off"
@@ -344,19 +352,7 @@ def _queue(
             if workspace.usage_day == now.date():
                 # The newer commit takes the place of the older one, also in the daily limit.
                 workspace.usage_count = max(0, workspace.usage_count - replaced_today)
-            if session.scalar(
-                select(
-                    exists().where(
-                        Audit.repository_id == repository_id,
-                        Audit.workspace_id == workspace.id,
-                        Audit.pr_number == pull.number,
-                        Audit.head_sha == pull.head_sha,
-                        Audit.status != "FAILED",
-                        # A person's cancellation stands. PRISM's own ones always give a reason.
-                        or_(Audit.status != "CANCELLED", Audit.failure_reason.is_(None)),
-                    )
-                )
-            ):
+            if _reviewed(session, workspace, update, pull):
                 return "already-reviewed"
             take_review(session, workspace, now)
     except LimitReachedError as exc:
@@ -374,6 +370,7 @@ def _queue(
         status="QUEUED",
     )
     session.add(audit)
+    update.reviewed_sha = pull.head_sha
     session.flush()
     count_review(session, workspace.id, audit.id, now)
     session.add(Job(audit_id=audit.id, workspace_id=workspace.id))
@@ -391,6 +388,27 @@ def _queue(
         )
     )
     return QUEUED
+
+
+def _reviewed(session: Session, workspace: Workspace, update: PullUpdate, pull: PullDetail) -> bool:
+    """Whether this commit had its review, even if someone has deleted that review since."""
+    # Only one that PRISM itself gave up may be repeated. A person's cancellation stands, and
+    # carries no reason; PRISM's own ones always give one.
+    given_up = or_(
+        Audit.status == "FAILED",
+        and_(Audit.status == "CANCELLED", Audit.failure_reason.is_not(None)),
+    )
+    earlier = session.scalars(
+        select(given_up).where(
+            Audit.repository_id == update.repository_id,
+            Audit.workspace_id == workspace.id,
+            Audit.pr_number == pull.number,
+            Audit.head_sha == pull.head_sha,
+        )
+    ).all()
+    if earlier:
+        return not all(earlier)
+    return update.reviewed_sha == pull.head_sha
 
 
 def _cancel_outdated(

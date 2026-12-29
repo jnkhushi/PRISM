@@ -1,12 +1,25 @@
 # Current status
 
-Updated 2026-12-28. This page records what is built, what is partial, and where the code
+Updated 2026-12-29. This page records what is built, what is partial, and where the code
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
 
+## Towards the first customer (2026-12-29)
+
+| Area | Built | Not proven |
+|---|---|---|
+| Automatic reviews | A switch on each repository's page, and a list of changes that were not reviewed | Real GitHub |
+| Plans | Solo, for one developer, next to Team and Growth. No prices are set | Whether anyone wants to pay |
+| Payments | Refunds and disputes are shown; test and live subscriptions are kept apart; `prism-billing-check` compares prices, products and the webhook with the provider | Any real call to Dodo |
+| Live payments | Refused until they are approved and the terms, privacy and refund pages and a support address are set | – |
+| Production containers | Base images pinned by digest | These exact images have not been built or started |
+
+**PRISM is not in production.** There is no server, domain, production GitHub App, payment account or
+customer.
+
 ## Automatic reviews (2026-12-28)
 
-An owner or admin can switch them on for one repository, through the API only. A `pull_request`
+An owner or admin can switch them on for one repository. A `pull_request`
 webhook leaves a note; the worker asks GitHub about the pull request about two minutes after the
 last push and queues a review of that commit, within the same limits as a manual one. A newer push
 replaces an automatic review that has not begun, unless a limit refuses the newer one. A commit
@@ -32,7 +45,7 @@ The right-hand column says what has not been proven.
 |---|---|---|
 | Teams | Owner, admin and member roles; removal; activity history | – |
 | GitHub webhooks | Signed; repeats and late ones are harmless; an hourly check as backup | Real GitHub |
-| Plans and billing | Monthly limits, invoices by hand, online payments through Dodo Payments in test mode | Any real call to Dodo |
+| Plans and billing | Monthly limits, invoices by hand, online payments through Dodo Payments | Any real call to Dodo |
 | Screens | First steps, Team, Plan and billing, account security, Help | Real customers |
 | Scanner rules | 8 new PRISM rules, 5 of them follow request data inside a function | Real pull requests |
 | Evaluation | 73 labelled examples and recorded runs: [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md) | Real repositories |

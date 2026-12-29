@@ -91,6 +91,7 @@ def _expired(now: datetime) -> dict[str, Delete]:
         "reviews": delete(Audit).where(Audit.id.in_(expired_reviews)),
         "sample_reviews": delete(Audit).where(
             Audit.source == "FIXTURE",
+            Audit.status.in_(AUDIT_TERMINAL),  # a worker may be writing to the others
             or_(Audit.requested_by.is_(None), Audit.created_at < now - FIXTURE_RETENTION),
         ),
         "sessions": delete(UserSession).where(

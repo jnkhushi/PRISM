@@ -175,6 +175,24 @@ warning does not change the exit code, so read them.
 - It does not cover the database, the separation of customers, the worker, the scanners, webhooks or
   PRISM's screens. Stages 3 and 4 do.
 
+## Live checklist for the hosted service
+
+For the production App, on a server set up with [RUNBOOK.md](RUNBOOK.md). **None of these has been
+done.** Use a private test repository of your own, never a customer's.
+
+- [ ] Sign in, sign out, and sign in again; a second person without access sees nothing of yours
+- [ ] Install the App on one repository; the workspace appears and GitHub lists read access only
+- [ ] Add and remove a repository; PRISM follows within minutes
+- [ ] GitHub's *Recent Deliveries* shows 204 for each event, and pressing *Redeliver* changes nothing
+- [ ] Start a review; its commit, files and lines match GitHub, and all three scanners succeed
+- [ ] Review a pull request from a fork, one with a renamed file, and one that is too large
+- [ ] Switch automatic reviews on, push twice within a minute: one review, of the last commit
+- [ ] Stop the API, push, start it again: the missed event is reviewed within the hour
+- [ ] Remove a person's access to the repository: they lose its reviews within 10 minutes
+- [ ] Suspend, resume and uninstall the App: reviews stop, start and stop again
+- [ ] Stay signed in for more than 8 hours, so that GitHub's sign-in token has to be renewed
+- [ ] Search the logs and the database for tokens and source code: there must be none
+
 ## Open questions only a real App can answer
 
 - Whether the callback may be plain `http` on `127.0.0.1`. GitHub documents such addresses for OAuth

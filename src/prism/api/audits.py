@@ -24,7 +24,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -72,6 +72,7 @@ from prism.github.fetch import MAX_CHANGED_FILES
 from prism.github.rest import GitHubApiError, GitHubRestClient
 from prism.review.present import finding_payload, fixture_payload, status_counts
 from prism.review.source import SourceError, load_fixture
+from prism.reviews import delete_reviews
 
 router = APIRouter(prefix="/api", tags=["audits"])
 
@@ -364,12 +365,30 @@ def _limit_problem(exc: LimitReachedError, workspace: Workspace) -> ProblemError
     )
 
 
+def _take_over(viewer: Viewer, audit: Audit) -> bool:
+    """A person asked for a review that had started by itself. From now on it is theirs, so a
+    newer push does not replace it. False if it ended in the meantime."""
+    taken = viewer.db.scalar(
+        update(Audit)
+        .where(Audit.id == audit.id, Audit.automatic, Audit.status.not_in(AUDIT_TERMINAL))
+        .values(automatic=False, requested_by=viewer.user_id)
+        .returning(Audit.id)
+    )
+    viewer.db.commit()
+    if taken is None:  # it ended, or someone else took it over
+        status = viewer.db.scalar(select(Audit.status).where(Audit.id == audit.id))
+        if status is None or status in AUDIT_TERMINAL:
+            return False
+    viewer.db.refresh(audit)
+    return True
+
+
 def _enqueue(viewer: Viewer, audit: Audit, request: Request) -> AuditOut | JSONResponse:
     db = viewer.db
 
     def existing_response() -> JSONResponse | None:
         twin = _active_twin(db, audit)
-        if twin is None:
+        if twin is None or (twin.automatic and not _take_over(viewer, twin)):
             return None
         return JSONResponse(_audit_out(viewer, twin, detail=False).model_dump(mode="json"), 200)
 
@@ -489,7 +508,7 @@ def delete_audit(
 ) -> Response:
     """Permanently delete a review with its findings, evidence and reports."""
     audit = _managed_audit(viewer, audit_id)
-    viewer.db.execute(delete(Audit).where(Audit.id == audit.id))
+    delete_reviews(viewer.db, Audit.id == audit.id)
     _log(viewer, request, "audit.delete", {"audit_id": str(audit_id)}, audit)
     viewer.db.commit()
     return Response(status_code=204)

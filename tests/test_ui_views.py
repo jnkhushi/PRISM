@@ -1,5 +1,6 @@
 """The Streamlit views, run headless with Streamlit's AppTest against a fake PRISM API."""
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from ui_fake import (
     HOSTILE_TITLE,
     REPO_ID,
     FakePrismApi,
+    automatic_reviews,
     installations,
     problem,
     pull_detail,
@@ -317,3 +319,46 @@ def test_open_row_buttons_are_named_by_number_only(fake: FakePrismApi) -> None:
     """Button labels render Markdown, so a row's button never carries repository text."""
     labels = [b.label for b in _run(repo=REPO_ID).button if b.label.startswith("Open ")]
     assert labels == ["Open pull request 1", "Open pull request 2"]
+
+
+# --- Automatic reviews ---------------------------------------------------------------------------
+
+AUTOMATIC = f"/api/repositories/{REPO_ID}/automatic-reviews"
+
+
+def test_an_admin_switches_automatic_reviews_on(fake: FakePrismApi) -> None:
+    fake.routes[f"GET {AUTOMATIC}"] = automatic_reviews(can_change=True)
+    fake.routes[f"PUT {AUTOMATIC}"] = automatic_reviews(can_change=True, enabled=True)
+    at = _run(repo=REPO_ID)
+    button = at.button(key="automatic")
+    assert button.label == "Switch on"
+    button.click().run()
+    (request,) = [r for r in fake.requests if r.method == "PUT"]
+    assert json.loads(request.content) == {"enabled": True}
+    assert request.headers["X-CSRF-Token"] == CSRF
+
+
+def test_members_see_why_a_change_was_not_reviewed(fake: FakePrismApi) -> None:
+    fake.routes[f"GET {AUTOMATIC}"] = automatic_reviews(
+        enabled=True,
+        skipped=[
+            {"pr_number": 42, "reason": "plan-limit", "at": "2026-12-01T00:00:00Z"},
+            {"pr_number": 43, "reason": "something-new", "at": "2026-12-01T00:00:00Z"},
+        ],
+    )
+    at = _run(repo=REPO_ID)
+    assert not [b for b in at.button if b.key == "automatic"]
+    reasons = list(at.dataframe[-1].value["Reason"])
+    assert reasons == ["The plan's reviews are used up", "Unknown"]
+
+
+def test_the_setting_shows_without_open_pull_requests(fake: FakePrismApi) -> None:
+    fake.routes[f"GET /api/repositories/{REPO_ID}/pulls"]["items"] = []
+    assert "Automatic reviews" in _html(_run(repo=REPO_ID))
+
+
+def test_the_list_survives_a_failing_setting(fake: FakePrismApi) -> None:
+    fake.routes[f"GET {AUTOMATIC}"] = httpx.Response(503)
+    at = _run(repo=REPO_ID)
+    assert "Validate refund amounts" in _texts(at)
+    assert "Automatic reviews could not be loaded" in _html(at)

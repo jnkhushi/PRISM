@@ -413,6 +413,9 @@ class PullUpdate(Base):
         SmallInteger, nullable=False, default=0, server_default="0"
     )
     outcome: Mapped[str | None] = mapped_column(String(32))
+    # The last commit queued by itself. It outlives the review, so that deleting the review does
+    # not make the next event start it again.
+    reviewed_sha: Mapped[str | None] = mapped_column(String(40))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), index=True, nullable=False
     )
@@ -571,12 +574,17 @@ class Subscription(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+INVOICE_STATUSES = ("DUE", "PAID", "FAILED", "REFUNDED", "PARTIAL")
+
+
 class Invoice(Base):
     """One payment or attempt, for the billing history. Holds no card or bank details."""
 
     __tablename__ = "invoices"
     __table_args__ = (
-        CheckConstraint("status IN ('PAID', 'FAILED', 'DUE')", name="status"),
+        CheckConstraint(
+            "status IN ('PAID', 'FAILED', 'DUE', 'REFUNDED', 'PARTIAL')", name="status"
+        ),
         CheckConstraint("amount_minor >= 0", name="amount_minor"),
         Index("uq_invoices_provider_reference", "provider", "reference", unique=True),
     )
@@ -587,6 +595,7 @@ class Invoice(Base):
     )
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
     reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    # PARTIAL: some of it was refunded. ``amount_minor`` is always what was charged.
     status: Mapped[str] = mapped_column(String(8), nullable=False)
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)  # cents, paise
     currency: Mapped[str] = mapped_column(String(3), nullable=False)

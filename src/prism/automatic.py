@@ -85,6 +85,11 @@ def note_pull_update(
                 ),
                 "attempts": 0,
                 "outcome": case((limited, RATE_LIMITED), else_=null()),
+                # What another customer had reviewed says nothing about this one.
+                "reviewed_sha": case(
+                    (PullUpdate.workspace_id == workspace_id, PullUpdate.reviewed_sha),
+                    else_=null(),
+                ),
                 "updated_at": now,
             },
         )

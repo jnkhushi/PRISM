@@ -15,6 +15,8 @@ from urllib.parse import unquote, urlsplit
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from prism.billing.plans import PAID_PLANS, read_price
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -123,13 +125,20 @@ class Settings(BaseSettings):
     billing_api_key: SecretStr | None = None
     billing_webhook_secret: SecretStr | None = None  # whsec_...
     billing_live_approved: bool = False
+    billing_product_solo: str | None = None
     billing_product_team: str | None = None
     billing_product_growth: str | None = None
-    # Shown to customers, e.g. "USD 10 per month". Unset: the page says no price is set yet.
+    # Shown to customers, in this form: "USD 10 per month". Unset: the page says no price is set
+    # yet, and the plan cannot be bought. ``prism-billing-check`` compares them with the provider.
+    billing_price_solo: str | None = Field(default=None, max_length=60)
     billing_price_team: str | None = Field(default=None, max_length=60)
     billing_price_growth: str | None = Field(default=None, max_length=60)
     # Where customers write for help or to report a security problem. Unset: shown as not set.
     support_email: str | None = Field(default=None, max_length=254)
+    # The published legal pages. Real payments are refused while one of them is missing.
+    terms_url: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
+    privacy_url: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
+    refund_url: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
 
     # Master switch for calls to the LLM provider (REQUIREMENTS NFR-SEC-8). Off by default.
     # Phase 4's LLM client must refuse to call the API unless this is true.
@@ -156,25 +165,54 @@ class Settings(BaseSettings):
                 "billing needs PRISM_BILLING_API_KEY, PRISM_BILLING_WEBHOOK_SECRET and "
                 "PRISM_BILLING_PRODUCT_TEAM"
             )
-        key = self.billing_api_key.get_secret_value()
-        if not key.startswith("dodo_test_") and not self.billing_live_approved:
+        if len(set(self.billing_products.values())) < len(self.billing_products):
+            raise ValueError("each plan needs its own product ID")
+        for plan, price in self.billing_prices.items():
+            if read_price(price) is None:
+                raise ValueError(
+                    f'PRISM_BILLING_PRICE_{plan.upper()} must look like "USD 10 per month"'
+                )
+        if self.billing_api_key.get_secret_value().startswith("dodo_test_"):
+            return self
+        if not self.billing_live_approved:
             raise ValueError(
                 "PRISM_BILLING_API_KEY is not a test key, and live billing is not approved"
             )
-        if self.billing_product_team == self.billing_product_growth:
-            raise ValueError("each plan needs its own product ID")
+        # Nobody may be charged without a way to read the terms and to reach someone.
+        needed = ("terms_url", "privacy_url", "refund_url", "support_email")
+        if missing := [f"PRISM_{name.upper()}" for name in needed if not getattr(self, name)]:
+            raise ValueError("live billing also needs " + ", ".join(missing))
         return self
+
+    @property
+    def billing_products(self) -> dict[str, str]:
+        """Plan -> the provider's product ID, for the plans that have one."""
+        return self._by_plan("billing_product_")
+
+    @property
+    def billing_prices(self) -> dict[str, str]:
+        """Plan -> the price shown to customers, for the plans that have one."""
+        return self._by_plan("billing_price_")
+
+    def _by_plan(self, prefix: str) -> dict[str, str]:
+        found = {plan.id: getattr(self, prefix + plan.id) for plan in PAID_PLANS}
+        return {plan: value for plan, value in found.items() if value}
 
     @field_validator(
         "token_encryption_key_previous",
         "github_webhook_secret",
         "billing_api_key",
         "billing_webhook_secret",
+        "billing_product_solo",
         "billing_product_team",
         "billing_product_growth",
+        "billing_price_solo",
         "billing_price_team",
         "billing_price_growth",
         "support_email",
+        "terms_url",
+        "privacy_url",
+        "refund_url",
         mode="before",
     )
     @classmethod

@@ -158,9 +158,13 @@ def billing_webhook(request: Request, body: RawBody, db: DbDep, provider: Billin
     except BadSignatureError:
         raise ProblemError(401, "bad-signature", "The signature is not valid") from None
     act_as_system(db)
-    if _first_time(db, provider.name, event.delivery_id, event.kind) and event.subscription_id:
+    if _first_time(db, provider.name, event.delivery_id, event.kind):
         try:
-            sync(db, provider, event.subscription_id, utcnow())
+            subscription_id = event.subscription_id
+            if subscription_id is None and event.payment_id is not None:
+                subscription_id = provider.subscription_of(event.payment_id)
+            if subscription_id is not None:
+                sync(db, provider, subscription_id, utcnow())
         except BillingError as exc:
             db.rollback()  # also forgets the delivery, so the provider's retry is handled
             log.warning("billing webhook not handled: %s", exc)

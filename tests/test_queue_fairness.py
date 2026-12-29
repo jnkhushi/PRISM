@@ -466,3 +466,15 @@ def test_a_review_locked_by_something_else_is_skipped_not_waited_for(committed: 
         holder.rollback()
     last = queue.take()
     assert last is not None and last[1] == held
+
+
+def test_a_cancelled_review_stays_cancelled_when_its_worker_died(queue: Queue) -> None:
+    job = queue.add("a1", queue.customer("a"))
+    job.state, job.attempts = "RUNNING", job.max_attempts
+    job.lease_expires_at = START
+    audit = queue.db.get_one(Audit, job.audit_id)
+    audit.status = "CANCELLED"
+    queue.db.commit()
+    assert queue.take() is None
+    queue.db.expire_all()
+    assert (job.state, audit.status, audit.failure_reason) == ("DONE", "CANCELLED", None)
