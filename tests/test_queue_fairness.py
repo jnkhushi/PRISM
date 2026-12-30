@@ -21,6 +21,7 @@ from prism.core.config import Settings
 from prism.db.models import (
     Audit,
     AuditLogEntry,
+    GitHubAppStatus,
     Installation,
     Job,
     Repository,
@@ -402,7 +403,8 @@ def committed(db_engine: Engine) -> Iterator[Committed]:
             session.rollback()
             # The activity log outlives its workspace, so it does not go with the others.
             session.execute(delete(AuditLogEntry).where(AuditLogEntry.id > newest))
-            for table in (Audit, Workspace, User):  # the rest goes with them
+            # The rest goes with them. The note about the App's key belongs to none of them.
+            for table in (Audit, Workspace, User, GitHubAppStatus):
                 session.execute(delete(table))
             session.commit()
 
