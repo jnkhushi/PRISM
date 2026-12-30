@@ -200,6 +200,8 @@ class Settings(BaseSettings):
 
     @field_validator(
         "token_encryption_key_previous",
+        "github_app_private_key_file",  # an empty path would mean the current folder
+        "github_app_client_secret",
         "github_webhook_secret",
         "billing_api_key",
         "billing_webhook_secret",
@@ -217,7 +219,7 @@ class Settings(BaseSettings):
     )
     @classmethod
     def _blank_means_unset(cls, value: object) -> object:
-        return None if value == "" else value
+        return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def _production_is_safe(self) -> Settings:
@@ -245,6 +247,10 @@ class Settings(BaseSettings):
             == self.token_encryption_key.get_secret_value()
         ):
             problems.append("the session and encryption keys must be different")
+        # Whoever guesses it can sign webhooks, for example one that says the App was removed.
+        webhook = self.github_webhook_secret
+        if webhook is not None and len(webhook.get_secret_value()) < 32:
+            problems.append("PRISM_GITHUB_WEBHOOK_SECRET must have at least 32 characters")
         if problems:
             raise ValueError("unsafe production settings: " + "; ".join(problems))
         return self

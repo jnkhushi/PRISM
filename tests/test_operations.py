@@ -279,6 +279,7 @@ SAFE = {
         ("UI_BASE_URL", "http://prism.example.com"),
         ("SESSION_SECRET", "generate-me"),
         ("SESSION_SECRET", "b" * 43),
+        ("GITHUB_WEBHOOK_SECRET", "short"),
     ],
 )
 def test_production_refuses_unsafe_settings(
