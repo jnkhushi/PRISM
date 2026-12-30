@@ -64,6 +64,9 @@ select = ["E", "F", "I", "B", "UP", "S"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests that talk to the real GitHub run only when asked for by name: see tests/test_real_github.py.
+addopts = ["-m", "not real_github", "--strict-markers"]
+markers = ["real_github: uses a real GitHub App and repository, never the simulation"]
 
 [tool.mypy]
 # Lenient to start (TECH_STACK_DECISIONS D-17); tighten as the codebase grows.

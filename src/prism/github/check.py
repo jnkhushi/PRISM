@@ -29,7 +29,7 @@ import webbrowser
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -74,6 +74,8 @@ from prism.review.source import ReviewSource, SourceError
 SIGN_IN_WAIT_SECONDS = 180.0
 # The events PRISM acts on that an App has to subscribe to. GitHub sends the others unasked.
 WEBHOOK_EVENTS = frozenset({"pull_request", "repository", "public"})
+WEBHOOK_PATH = "/api/webhooks/github"
+DELIVERIES_WINDOW = timedelta(days=3)  # GitHub keeps them about that long
 GUIDE = "docs/GITHUB_APP_SETUP.md"
 
 OpenBrowser = Callable[[str], bool]
@@ -308,6 +310,7 @@ def check_app(settings: Settings, http: httpx.Client, out: Report) -> GitHubAppC
         out.passed("Webhook events", "pull_request, public and repository")
     if unused := sorted(events - WEBHOOK_EVENTS):
         out.warn("Webhook events", f"PRISM does not use: {', '.join(unused)}")
+    _check_webhook(client, settings, bool(events), out)
 
     with out.step("Installations", JWT_HINTS):
         installations = client.list_app_installations()
@@ -322,6 +325,78 @@ def check_app(settings: Settings, http: httpx.Client, out: Report) -> GitHubAppC
     for item in installations:
         _describe_installation(item, out)
     return credentials
+
+
+def _check_webhook(
+    client: GitHubRestClient, settings: Settings, has_events: bool, out: Report
+) -> None:
+    """The App's webhook settings and what became of its deliveries. Never stops the check."""
+    step = "Webhook"
+    config = None
+    try:
+        config = client.get_webhook_config()
+    except GitHubApiError as exc:
+        if exc.code != "not_found":
+            out.warn(step, f"its settings could not be read: {exc}")
+            return
+    if config is None or not config.url:
+        if has_events:
+            out.warn(
+                step, "no address is set, so GitHub sends nothing", "Automatic reviews need it."
+            )
+        else:
+            out.passed(step, "none set")
+        return
+    # The address itself is not shown: it can name a private server.
+    target = urlsplit(config.url)
+    problems = {
+        f"its address must start with https:// and end with {WEBHOOK_PATH}": (
+            target.scheme != "https" or target.path != WEBHOOK_PATH
+        ),
+        "its content type must be application/json": config.content_type != "json",
+        "it has no secret, so PRISM refuses every delivery": not config.has_secret,
+        "certificate checks are off": not config.verifies_tls,
+    }
+    if found := [text for text, wrong in problems.items() if wrong]:
+        out.fail(step, "; ".join(found), "Change this on the App's page, under Webhook.")
+    else:
+        out.passed(step, "https, JSON and signed with a secret")
+    if settings.github_webhook_secret is None:
+        out.warn(
+            step,
+            "PRISM_GITHUB_WEBHOOK_SECRET is not set here",
+            "The server that receives the webhooks needs the App's secret. Without it, it refuses "
+            "every delivery.",
+        )
+    _check_deliveries(client, out)
+
+
+def _check_deliveries(client: GitHubRestClient, out: Report) -> None:
+    step = "Webhook deliveries"
+    try:
+        attempts, _ = client.list_webhook_attempts(
+            datetime.now(UTC) - DELIVERIES_WINDOW, max_pages=1
+        )
+    except GitHubApiError as exc:
+        out.warn(step, f"they could not be read: {exc}")
+        return
+    if not attempts:
+        out.warn(step, "GitHub sent none in the last three days, so nothing shows they arrive")
+        return
+    accepted = {a.guid for a in attempts if 200 <= a.status_code < 300}
+    pulls = {a.guid for a in attempts if a.event == "pull_request"} & accepted
+    latest = {a.guid: a.status_code for a in reversed(attempts)}  # the newest attempt comes last
+    failed = Counter(code for guid, code in latest.items() if guid not in accepted)
+    if accepted:
+        out.passed(step, f"{len(accepted)} accepted, {len(pulls)} of them about pull requests")
+    if failed:
+        codes = ", ".join(f"{n} with HTTP {code}" for code, n in sorted(failed.items()))
+        out.warn(
+            step,
+            f"{failed.total()} not accepted ({codes})",
+            "401: the secret here and at GitHub differ. 404: the server has no secret. 0 or 502: "
+            "GitHub could not reach the server.",
+        )
 
 
 def _describe_installation(item: GitHubInstallation, out: Report) -> None:
@@ -817,7 +892,10 @@ def _summary(args: argparse.Namespace, out: Report) -> None:
     ]
     if not_asked:
         out.note(f"Not checked: {', '.join(not_asked)}.")
-    out.note("Never covered here: the database, the scanners, webhooks and PRISM's own screens.")
+    out.note(
+        "Never covered here: the database, the scanners, how PRISM handles a webhook, "
+        "and its own screens."
+    )
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 
 import httpx
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, true
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -61,6 +61,11 @@ MAX_PER_ROUND = 20
 ROUND_SECONDS = 60.0
 
 QUEUED = "queued"
+# Outcomes after which an automatic review that has not begun is no longer wanted.
+ENDED = {
+    "closed": "the pull request was closed before its review began",
+    "draft": "the pull request became a draft before its review began",
+}
 Key = tuple[uuid.UUID, int]  # repository and pull request number
 
 
@@ -197,7 +202,8 @@ def _handle(
     except _Later as exc:
         problem = exc
     with factory() as session:
-        workspace = _lock_workspace(session, key[0]) if pull is not None else None
+        needs_workspace = pull is not None or skip in ENDED
+        workspace = _lock_workspace(session, key[0]) if needs_workspace else None
         update = session.scalars(
             select(PullUpdate)
             .where(
@@ -219,6 +225,9 @@ def _handle(
             return done
         if pull is not None:
             skip = _queue(session, workspace, update, pull) if workspace else "switched-off"
+        elif skip in ENDED and workspace is not None:
+            now = utcnow()
+            _give_back(workspace, _cancel_waiting(session, *key, now, ENDED[skip]), now)
         _settle(update, skip or "github-error")
         session.commit()
         log.info("automatic review of a pull request: %s", update.outcome)
@@ -364,9 +373,8 @@ def _queue(session: Session, workspace: Workspace, update: PullUpdate, pull: Pul
         # All or nothing: when the newer commit may not be reviewed, the older one keeps its place.
         with session.begin_nested():
             replaced_today = _cancel_outdated(session, repository_id, pull, now)
-            if workspace.usage_day == now.date():
-                # The newer commit takes the place of the older one, also in the daily limit.
-                workspace.usage_count = max(0, workspace.usage_count - replaced_today)
+            # The newer commit takes the place of the older one, also in the daily limit.
+            _give_back(workspace, replaced_today, now)
             if _reviewed(session, workspace, update, pull):
                 return "already-reviewed"
             take_review(session, workspace, now)
@@ -429,7 +437,28 @@ def _reviewed(session: Session, workspace: Workspace, update: PullUpdate, pull: 
 def _cancel_outdated(
     session: Session, repository_id: uuid.UUID, pull: PullDetail, now: datetime
 ) -> int:
-    """Drop automatic reviews of older commits that no worker has begun. A person's stay.
+    """Drop automatic reviews of older commits. Returns how many were counted today."""
+    reason = "a newer push replaced this commit before its review began"
+    return _cancel_waiting(session, repository_id, pull.number, now, reason, keep=pull.head_sha)
+
+
+def _give_back(workspace: Workspace, cancelled_today: int, now: datetime) -> None:
+    """``workspace`` is locked."""
+    if workspace.usage_day == now.date():
+        workspace.usage_count = max(0, workspace.usage_count - cancelled_today)
+
+
+def _cancel_waiting(
+    session: Session,
+    repository_id: uuid.UUID,
+    number: int,
+    now: datetime,
+    reason: str,
+    *,
+    keep: str | None = None,
+) -> int:
+    """Drop a pull request's automatic reviews that no worker has begun. A person's stay, and so
+    do those of the commit ``keep``.
 
     One that someone is claiming, cancelling or deleting at this moment is left to them. Deleting
     locks the review before its job, so this must wait for neither.
@@ -441,9 +470,9 @@ def _cancel_outdated(
         .join(Audit, Audit.id == Job.audit_id)
         .where(
             Audit.repository_id == repository_id,
-            Audit.pr_number == pull.number,
+            Audit.pr_number == number,
             Audit.automatic,
-            Audit.head_sha != pull.head_sha,
+            true() if keep is None else Audit.head_sha != keep,
             Job.state == "READY",
             Job.attempts == 0,
         )
@@ -452,7 +481,7 @@ def _cancel_outdated(
     for job, audit in rows:
         job.state = "DONE"
         audit.status = "CANCELLED"
-        audit.failure_reason = "a newer push replaced this commit before its review began"
+        audit.failure_reason = reason
         audit.finished_at = now
         credit_review(session, audit.id, now)
     return sum(audit.created_at.astimezone(UTC).date() == now.date() for _, audit in rows)

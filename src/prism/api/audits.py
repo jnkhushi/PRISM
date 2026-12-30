@@ -37,7 +37,13 @@ from prism.api.authz import (
 )
 from prism.api.deps import AuthDep, CsrfAuthDep, DbDep, SettingsDep
 from prism.api.problems import ProblemError
-from prism.api.repos import ClientFactoryDep, ensure_fresh, github_problem, viewable_repo
+from prism.api.repos import (
+    ClientFactoryDep,
+    check_same_repository,
+    ensure_fresh,
+    github_problem,
+    viewable_repo,
+)
 from prism.api.schemas import (
     AuditCreate,
     AuditEventOut,
@@ -295,6 +301,7 @@ def _github_audit(viewer: Viewer, repository_id: uuid.UUID, number: int) -> Audi
         pull = viewer.factory().get_pull(repo.full_name, number)
     except GitHubApiError as exc:
         raise github_problem(exc) from None
+    check_same_repository(repo, pull)
     if pull.state != "open":
         raise ProblemError(409, "pull-not-open", "This pull request is closed")
     if pull.changed_files > MAX_CHANGED_FILES:

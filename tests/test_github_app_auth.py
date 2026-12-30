@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import SecretStr
 
+from prism.api.webhooks import github_signature
 from prism.core.config import Settings
 from prism.core.logging import ScrubbingFormatter
 from prism.github.app_auth import (
@@ -375,3 +376,10 @@ def test_token_does_not_leak_into_logs(
 
     assert FAKE_TOKEN not in line
     assert "[REDACTED]" in line
+
+
+def test_the_webhook_signature_matches_githubs_published_example() -> None:
+    """From "Validating webhook deliveries" on docs.github.com, not made with PRISM's own code."""
+    assert github_signature("It's a Secret to Everybody", b"Hello, World!") == (
+        "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+    )

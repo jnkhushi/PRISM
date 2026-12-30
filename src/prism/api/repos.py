@@ -99,6 +99,17 @@ def github_problem(exc: GitHubApiError) -> ProblemError:
     return ProblemError(502, "github-error", "GitHub request failed", detail=exc.code)
 
 
+def check_same_repository(repo: Repository, *pulls: PullSummary) -> None:
+    """After a rename, another repository can take over the old name. Its data is not shown."""
+    if any(p.base_repo_id not in (None, repo.github_repo_id) for p in pulls):
+        raise ProblemError(
+            409,
+            "repository-renamed",
+            "This repository has a new name on GitHub",
+            detail="Refresh the repository list and try again.",
+        )
+
+
 def _last_checked(db: Session, user_id: uuid.UUID) -> datetime | None:
     """The oldest check: a sync renews all of them, a webhook makes single ones look old."""
     value: datetime | None = db.scalar(
@@ -239,6 +250,7 @@ def list_pulls(
         pulls = factory().list_open_pulls(repo.full_name, limit=limit)
     except GitHubApiError as exc:
         raise github_problem(exc) from None
+    check_same_repository(repo, *pulls)
     return PullsResponse(
         repository_id=str(repo.id),
         full_name=repo.full_name,
@@ -261,6 +273,7 @@ def get_pull(
     client = factory()
     try:
         detail = client.get_pull(repo.full_name, number)
+        check_same_repository(repo, detail)
         files, truncated = client.list_pull_files(repo.full_name, number)
     except GitHubApiError as exc:
         raise github_problem(exc) from None

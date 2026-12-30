@@ -15,9 +15,10 @@ import hashlib
 import re
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
@@ -29,6 +30,9 @@ PER_PAGE = 100
 # timeout: the person has already waited long enough. Rate limits carry their own time.
 RETRY_WAITS = (0.3, 1.0)
 RATE_LIMIT_WAIT = timedelta(minutes=1)  # when GitHub does not say how long
+# GitHub redirects requests for a renamed repository to its ID. Another hop would be odd.
+REDIRECTS = frozenset({301, 302, 307, 308})
+MAX_REDIRECTS = 2
 MAX_PR_FILES = 3000  # GitHub's own cap for the files endpoint
 
 # owner: letters, digits, hyphens (max 39). repo: letters, digits, ".", "_", "-" (max 100).
@@ -87,6 +91,15 @@ class GitHubAppInfo(_Model):
     slug: str | None = Field(default=None, max_length=255)
     permissions: dict[str, str]
     events: list[str] = Field(default_factory=list)
+
+
+class WebhookConfig(_Model):
+    """Where GitHub sends the App's webhooks. The secret itself is dropped on reading."""
+
+    url: str | None = Field(default=None, max_length=2048)
+    content_type: str | None = None  # "json" or "form"
+    verifies_tls: bool
+    has_secret: bool
 
 
 class WebhookAttempt(_Model):
@@ -193,6 +206,11 @@ class PullFile(_Model):
     previous_filename: str | None = Field(default=None, max_length=4096)
 
 
+@dataclass(frozen=True)
+class _Moved:
+    url: str
+
+
 def check_full_name(value: str) -> str:
     """Return ``owner/name`` if it is a safe GitHub repository name, else raise ValueError."""
     if not FULL_NAME_RE.fullmatch(value) or value.split("/")[1] in {".", ".."}:
@@ -241,6 +259,21 @@ class GitHubRestClient:
     def get_app(self) -> GitHubAppInfo:
         """The App's own registration. Needs the App's own token (a JWT)."""
         return self._parse(GitHubAppInfo, self._get_json("/app"))
+
+    def get_webhook_config(self) -> WebhookConfig:
+        """The App's webhook settings. Needs the App's own token (a JWT)."""
+        raw = self._get_json("/app/hook/config")
+        if not isinstance(raw, dict):
+            raise GitHubApiError("GitHub returned an unexpected webhook setting", code="malformed")
+        return self._parse(
+            WebhookConfig,
+            {
+                "url": raw.get("url"),
+                "content_type": raw.get("content_type"),
+                "verifies_tls": str(raw.get("insecure_ssl", "0")) == "0",
+                "has_secret": bool(raw.get("secret")),
+            },
+        )
 
     def list_token_repos(self) -> list[GitHubRepo]:
         """Every repository an installation token can reach."""
@@ -356,11 +389,25 @@ class GitHubRestClient:
     def _get_blob_once(self, full_name: str, sha: str, max_bytes: int) -> bytes:
         url = f"{self._base}/repos/{_repo_path(full_name)}/git/blobs/{_sha(sha)}"
         headers = {**self._headers, "Accept": "application/vnd.github.raw+json"}
+        for _ in range(MAX_REDIRECTS + 1):
+            content = self._stream(url, headers, max_bytes)
+            if isinstance(content, bytes):
+                break
+            url = content.url
+        else:
+            raise GitHubApiError("Too many redirects from GitHub", code="malformed")
+        if git_blob_id(content) != sha:
+            raise GitHubApiError("File content does not match its Git ID", code="malformed")
+        return content
+
+    def _stream(self, url: str, headers: dict[str, str], max_bytes: int) -> bytes | _Moved:
         data = bytearray()
         try:
             with self._http.stream(
                 "GET", url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS
             ) as response:
+                if moved := self._moved(response, url):
+                    return moved
                 if response.status_code != 200:
                     response.read()  # the reason, which a stream does not load by itself
                     raise _error_for(response)
@@ -372,10 +419,7 @@ class GitHubRestClient:
                         )
         except httpx.HTTPError as exc:
             raise _unreachable(exc) from None
-        content = bytes(data)
-        if git_blob_id(content) != sha:
-            raise GitHubApiError("File content does not match its Git ID", code="malformed")
-        return content
+        return bytes(data)
 
     # --- Plumbing ------------------------------------------------------------------------------
 
@@ -383,15 +427,35 @@ class GitHubRestClient:
         return _with_retries(lambda: self._get_once(url, params))
 
     def _get_once(self, url: str, params: dict[str, Any] | None) -> httpx.Response:
-        try:
-            response = self._http.get(
-                url, params=params, headers=self._headers, timeout=REQUEST_TIMEOUT_SECONDS
-            )
-        except httpx.HTTPError as exc:
-            raise _unreachable(exc) from None
-        if response.status_code != 200:
-            raise _error_for(response)
-        return response
+        for _ in range(MAX_REDIRECTS + 1):
+            try:
+                response = self._http.get(
+                    url, params=params, headers=self._headers, timeout=REQUEST_TIMEOUT_SECONDS
+                )
+            except httpx.HTTPError as exc:
+                raise _unreachable(exc) from None
+            if moved := self._moved(response, url):
+                url = moved.url
+                if urlsplit(url).query:
+                    params = None  # GitHub repeated them
+                continue
+            if response.status_code != 200:
+                raise _error_for(response)
+            return response
+        raise GitHubApiError("Too many redirects from GitHub", code="malformed")
+
+    def _moved(self, response: httpx.Response, url: str) -> _Moved | None:
+        """Where GitHub says the answer is now. The token is never sent to another host.
+
+        Callers compare repository IDs, so a redirect cannot swap one repository for another.
+        """
+        location = response.headers.get("location")
+        if response.status_code not in REDIRECTS or not location:
+            return None
+        target = urljoin(url, location)
+        if not target.startswith(f"{self._base}/"):
+            raise GitHubApiError("GitHub redirects to another address", code="malformed")
+        return _Moved(target)
 
     def _get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         return _json(self._get(self._base + path, params))

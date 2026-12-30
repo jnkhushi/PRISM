@@ -1,7 +1,7 @@
 # Connecting PRISM to real GitHub
 
-Updated 2026-12-28. How to register PRISM's GitHub App, what it needs, and how to prove the
-connection step by step. GitHub's rules below were checked against docs.github.com on 2026-12-19 and 2026-12-24.
+Updated 2026-12-30. How to register PRISM's GitHub App, what it needs, and how to prove the
+connection step by step. GitHub's rules below were checked against docs.github.com on 2026-12-19, 2026-12-24 and 2026-12-30.
 
 ## Where things stand
 
@@ -19,6 +19,20 @@ connection step by step. GitHub's rules below were checked against docs.github.c
 Every "Yes" is covered by tests against a simulated GitHub (`tests/github_fake.py`). The simulation
 follows GitHub's documentation. What it cannot prove is that the documentation, the App settings and
 PRISM agree in practice.
+
+## What each permission is for
+
+PRISM asks for these three and refuses a token that carries anything else.
+
+| Repository permission | Used for |
+|---|---|
+| Metadata: read | The repository's name, ID and visibility, and receiving `repository` and `public` webhooks. GitHub requires it |
+| Pull requests: read | Listing pull requests, their state and their two commits, and receiving `pull_request` webhooks |
+| Contents: read | Comparing the two commits and reading the changed files |
+
+PRISM shows its results in its own pages and never writes to GitHub. Posting a review on the pull
+request is planned (P9 in the roadmap) and not built. It would need **Pull requests: write**, which
+every customer has to accept again, so it is a decision of its own.
 
 ## Two Apps, not one
 
@@ -96,6 +110,27 @@ The full suite needs Postgres and the scanner image. The GitHub client, the sign
 uv run pytest tests/test_github_check.py tests/test_github_rest.py tests/test_github_app_auth.py
 ```
 
+### Tests against the real GitHub
+
+`tests/test_real_github.py` runs PRISM's own code against a dedicated test App and test repository.
+Nothing in it is simulated, and it only reads. The usual test run and CI leave it out. It reads its
+own variables and never `.env`, and a missing one is a failure, not a skip. **It has not been run.**
+
+| Variable | Value |
+|---|---|
+| `PRISM_REAL_GITHUB_CLIENT_ID` | Client ID of the test App |
+| `PRISM_REAL_GITHUB_PRIVATE_KEY_FILE` | Path of its private key, outside the project |
+| `PRISM_REAL_GITHUB_REPOSITORY` | `owner/name` of the test repository, on which the App is installed |
+| `PRISM_REAL_GITHUB_PULL` | Number of a pull request there that changes a Python file |
+
+```powershell
+uv run pytest -m real_github tests/test_real_github.py
+```
+
+Two tests need more: `-k deterministic_review` needs Docker and the scanner image, and
+`-k real_webhook` needs a running PRISM that GitHub can reach and a push in the last three days.
+To leave both out, add `-k "not deterministic_review and not real_webhook"`.
+
 ### Stage 2: `prism-github-check`
 
 A command that talks only to GitHub, with the same code a real review uses. It needs no database and
@@ -134,7 +169,7 @@ uv run prism-github-check --repo owner/name --sign-in
 
 | Part | Steps |
 |---|---|
-| GitHub App | Settings and key file; GitHub accepts the key; permissions are exactly the three read-only ones; webhook events; every installation, with its permissions and whether it covers all repositories |
+| GitHub App | Settings and key file; GitHub accepts the key; permissions are exactly the three read-only ones; webhook events; the webhook's settings, and how many deliveries of the last three days were accepted; every installation, with its permissions and whether it covers all repositories |
 | Repository | The App can reach it; a token limited to this repository reaches exactly this repository; open pull requests; the changed files are fetched, checked against their Git IDs and compared with GitHub's own list |
 | Sign-in as a person | The browser sign-in with PKCE; who signed in; whether they can reach the repository; tokens end and can be renewed; the token is ended afterwards |
 
@@ -148,6 +183,8 @@ warning does not change the exit code, so read them.
 | The client ID and key do not belong to the same App | A value from another App, a deleted key, or a wrong clock |
 | A permission is missing or not needed | The App's page. After a change, the account's owner must accept it in the installation's settings |
 | The App cannot reach the repository | A spelling mistake, or the repository is not selected in the installation |
+| The webhook's content type is not JSON | GitHub can also send form data, which PRISM refuses |
+| Deliveries were not accepted | 401: the secrets differ. 404: the server has none. 0 or 502: GitHub could not reach the server |
 | The callback port is in use | `prism-api` is running |
 | Nobody finished the sign-in in time | The App's callback URL differs from `PRISM_GITHUB_OAUTH_REDIRECT_URL` |
 
@@ -172,8 +209,8 @@ warning does not change the exit code, so read them.
 - A public repository does not prove access to private code. The command warns about it.
 - Sign-in works only with a callback address on this computer, so not with the production App.
 - One repository and one pull request are read per run.
-- It does not cover the database, the separation of customers, the worker, the scanners, webhooks or
-  PRISM's screens. Stages 3 and 4 do.
+- It does not cover the database, the separation of customers, the worker, the scanners, how PRISM
+  handles a webhook, or PRISM's screens. Stages 3 and 4 do.
 
 ## Live checklist for the hosted service
 
@@ -187,6 +224,10 @@ done.** Use a private test repository of your own, never a customer's.
 - [ ] Start a review; its commit, files and lines match GitHub, and all three scanners succeed
 - [ ] Review a pull request from a fork, one with a renamed file, and one that is too large
 - [ ] Switch automatic reviews on, push twice within a minute: one review, of the last commit
+- [ ] Close a pull request, and turn another into a draft, while its automatic review still waits:
+      the review is cancelled and given back
+- [ ] Rename the repository, then push: the review still runs
+- [ ] `prism-github-check` with the production App's settings: the webhook and its deliveries pass
 - [ ] Stop the API, push, start it again: the missed event is reviewed within the hour
 - [ ] Remove a person's access to the repository: they lose its reviews within 10 minutes
 - [ ] Suspend, resume and uninstall the App: reviews stop, start and stop again
@@ -200,4 +241,5 @@ done.** Use a private test repository of your own, never a customer's.
 - Whether GitHub's real answers match the simulation in every field PRISM reads. Stage 2
   shows differences one step at a time. They did match for one small pull request. Renamed, deleted,
   binary and large files are unproven, and so is sign-in.
+- What GitHub answers about the webhook settings of an App whose webhook is off.
 - Rate limits during repository listing for accounts with many repositories.

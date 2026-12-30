@@ -336,3 +336,23 @@ def test_github_rejecting_the_token_requires_sign_in_again(
 
     assert response.status_code == 401
     assert response.json()["type"].endswith("/reauth-required")
+
+
+def test_another_repository_with_the_old_name_is_not_shown_or_reviewed(
+    client: TestClient, world: FakeGitHub
+) -> None:
+    sign_in(client)
+    repo_id = next(
+        r["id"]
+        for r in client.get("/api/repositories").json()["items"]
+        if r["full_name"] == "acme/app"
+    )
+    world.add_pull("acme/app", 7, {}, {"a.py": "x = 1\n"}, title="SOMEONE ELSES TITLE")
+    stranger = {**world.pull_details[("acme/app", 7)]}
+    stranger["base"] = {**stranger["base"], "repo": {"id": 999_999}}
+    world.pull_details[("acme/app", 7)] = stranger
+    world.pulls["acme/app"] = [stranger]
+    for path in ("pulls", "pulls/7"):
+        response = client.get(f"/api/repositories/{repo_id}/{path}")
+        assert response.status_code == 409
+        assert "SOMEONE ELSES TITLE" not in response.text

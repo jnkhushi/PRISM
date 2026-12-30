@@ -146,6 +146,7 @@ class FakeGitHub:
         # Attempts to deliver the App's webhooks, newest first, and those asked for again.
         self.webhook_attempts: list[dict[str, Any]] = []
         self.redelivered: list[int] = []
+        self.webhook_config: dict[str, Any] | None = None
         # The App's own registration, and the repositories the last App token was limited to.
         self.app: dict[str, Any] = {
             "id": 1,
@@ -157,6 +158,8 @@ class FakeGitHub:
         self.token_repos: list[dict[str, Any]] = []
         self.tokens_revoked: list[str] = []
         self.installation_tokens_ended = 0
+        # Old name -> repository ID. GitHub redirects these, and answers under the ID.
+        self.renamed: dict[str, int] = {}
         # Force a response for a path, e.g. {"/repos/acme/app/pulls": httpx.Response(404)}.
         self.overrides: dict[str, httpx.Response] = {}
 
@@ -183,6 +186,12 @@ class FakeGitHub:
         path = request.url.path
         if path in self.overrides:
             return self.overrides[path]
+        for old, repo_id in self.renamed.items():
+            if path.startswith(f"/repos/{old}/"):
+                moved = path.replace(f"/repos/{old}", f"/repositories/{repo_id}", 1)
+                return httpx.Response(301, headers={"location": f"{API}{moved}"})
+            # The simulation keeps the data under the old name.
+            path = path.replace(f"/repositories/{repo_id}/", f"/repos/{old}/", 1)
         if path == "/login/oauth/access_token":
             form = parse_qs(request.content.decode())
             if form.get("grant_type") == ["refresh_token"]:
@@ -212,6 +221,8 @@ class FakeGitHub:
             return httpx.Response(204)
         if path == "/app":
             return httpx.Response(200, json=self.app)
+        if path == "/app/hook/config" and self.webhook_config is not None:
+            return httpx.Response(200, json=self.webhook_config)
         if path == "/app/hook/deliveries":
             return self._page(request, self.webhook_attempts, key=None)
         if match := re.fullmatch(r"/app/hook/deliveries/(\d+)/attempts", path):

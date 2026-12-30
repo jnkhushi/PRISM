@@ -25,6 +25,11 @@ last push and queues a review of that commit, within the same limits as a manual
 replaces an automatic review that has not begun, unless a limit refuses the newer one. A commit
 whose review a person cancelled is not reviewed automatically again; a newer commit is.
 
+When a pull request is closed or becomes a draft, the worker asks GitHub, cancels its automatic
+review if that has not begun, and gives it back to the plan. A review that a person started stays.
+A renamed repository is still read: PRISM follows GitHub's redirect, on GitHub's own address only,
+and compares the repository's ID.
+
 While GitHub gives no answer about a pull request, the worker keeps asking. The tries start one
 minute apart and back off to 15 minutes, and it gives up after three days. This delays other
 customers only when three in a row get no answer, which counts as GitHub being away.

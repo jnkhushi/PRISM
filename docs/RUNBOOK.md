@@ -31,7 +31,7 @@ Needs accounts that do not exist yet: a server, a domain name and a GitHub App.
    |---|---|
    | Callback URL | `https://<domain>/api/auth/github/callback` |
    | Expire user authorization tokens | On |
-   | Webhook | On. URL `https://<domain>/api/webhooks/github`, and a secret that you also set as `PRISM_GITHUB_WEBHOOK_SECRET` |
+   | Webhook | On. URL `https://<domain>/api/webhooks/github`, content type `application/json`, SSL verification on, and a secret that you also set as `PRISM_GITHUB_WEBHOOK_SECRET` |
    | Webhook events | Repository, Public, Pull request. GitHub always sends installation and authorization events |
    | Repository permissions | Contents: read. Pull requests: read. Metadata: read. Nothing else. |
    | Where it can be installed | Only your account for testing; any account for a customer |

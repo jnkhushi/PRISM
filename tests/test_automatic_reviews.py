@@ -217,6 +217,28 @@ def test_a_repeated_event_starts_nothing_new(auto: Team, hook: Hook, work: Work)
     assert auto.db.scalar(select(PullUpdate.due_at)) is None
 
 
+def test_a_replay_under_a_new_delivery_id_reviews_and_charges_nothing_twice(
+    auto: Team, hook: Hook, work: Work
+) -> None:
+    """The signature covers the body only, so whoever holds an old one can change the ID."""
+    for delivery in ("d1", "d2", "d3"):
+        assert hook("pull_request", changed(), delivery=delivery) == 204
+        pass_time(auto.db)
+        work()
+    assert reviews(auto.db) == [(SHA_A, "COMPLETED")]
+    assert auto.db.scalar(select(func.count()).select_from(UsageRecord)) == 1
+
+
+def test_a_renamed_repository_is_still_reviewed(auto: Team, hook: Hook, work: Work) -> None:
+    """Nobody has opened PRISM since, so it knows the old name only."""
+    auto.github.pull_details[(REPO, 7)]["base"]["repo"] = {"id": 1001}
+    auto.github.renamed = {REPO: 1001}
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_A, "COMPLETED")]
+
+
 def test_the_same_commit_is_not_reviewed_twice(auto: Team, hook: Hook, work: Work) -> None:
     for _ in range(2):  # closed and reopened, for example
         hook("pull_request", changed("reopened"))
@@ -313,6 +335,84 @@ def test_a_newer_push_replaces_a_waiting_review_and_returns_its_allowance(
     assert auto.db.scalar(select(Workspace.usage_count)) == 1
     counted = select(func.count()).select_from(UsageRecord).where(UsageRecord.credited_at.is_(None))
     assert auto.db.scalar(counted) == 1
+
+
+@pytest.mark.parametrize(
+    ("action", "state", "reason"),
+    [
+        ("closed", {"state": "closed"}, "closed"),
+        ("converted_to_draft", {"draft": True}, "draft"),
+    ],
+)
+def test_a_waiting_review_ends_with_its_pull_request_and_can_come_back(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    state: dict[str, Any],
+    reason: str,
+) -> None:
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
+    before = dict(auto.github.pull_details[(REPO, 7)])
+    auto.github.pull_details[(REPO, 7)] |= state
+    assert hook("pull_request", changed(action, pull_request={"draft": reason == "draft"})) == 204
+    assert work() == 0  # at once: the review could begin at any moment
+    assert reviews(auto.db) == [(SHA_A, "CANCELLED")]
+    assert outcome(auto.db) == reason
+    assert auto.db.scalar(select(Workspace.usage_count)) == 0
+    assert auto.db.scalar(select(UsageRecord.credited_at)) is not None
+    assert "before its review began" in (auto.db.scalar(select(Audit.failure_reason)) or "")
+    # Reopened, or ready again: the same commit now gets its review.
+    auto.github.pull_details[(REPO, 7)] = before
+    hook("pull_request", changed("reopened" if reason == "closed" else "ready_for_review"))
+    pass_time(auto.db)
+    assert work() == 1
+    assert reviews(auto.db) == [(SHA_A, "CANCELLED"), (SHA_A, "COMPLETED")]
+
+
+def test_a_closing_event_that_github_does_not_confirm_cancels_nothing(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Late or repeated: the pull request is open again by now."""
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    hook("pull_request", changed("closed"))
+    queue_only(auto, monkeypatch, work)
+    assert outcome(auto.db) == "already-reviewed"
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
+
+
+@pytest.mark.parametrize("other", [{"installation": {"id": 22}}, {"repository": {"id": 1002}}])
+def test_closing_concerns_only_that_repository_and_installation(
+    auto: Team,
+    hook: Hook,
+    work: Work,
+    monkeypatch: pytest.MonkeyPatch,
+    other: dict[str, Any],
+) -> None:
+    hook("pull_request", changed())
+    pass_time(auto.db)
+    queue_only(auto, monkeypatch, work)
+    auto.github.pull_details[(REPO, 7)]["state"] = "closed"
+    hook("pull_request", changed("closed", **other))
+    assert auto.db.scalar(select(PullUpdate.due_at)) is None
+    queue_only(auto, monkeypatch, work)
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
+
+
+def test_a_review_a_person_started_outlives_the_pull_request(
+    auto: Team, hook: Hook, work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert auto.start().status_code == 202
+    auto.github.pull_details[(REPO, 7)]["state"] = "closed"
+    hook("pull_request", changed("closed"))
+    queue_only(auto, monkeypatch, work)
+    assert reviews(auto.db) == [(SHA_A, "QUEUED")]
 
 
 @pytest.mark.parametrize("reason", ["review-limit", "plan-limit", "payment-overdue"])
