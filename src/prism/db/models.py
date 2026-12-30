@@ -498,6 +498,27 @@ class WorkerHeartbeat(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class GitHubAppStatus(Base):
+    """Whether GitHub accepted the App's key the last time the worker used it. One row, no secret.
+
+    ``problem`` is one of PRISM's own words, never a message of GitHub's.
+    """
+
+    __tablename__ = "github_app_status"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="single"),
+        CheckConstraint(
+            "(state = 'OK' AND problem IS NULL) OR (state = 'FAILED' AND problem IS NOT NULL)",
+            name="state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    state: Mapped[str] = mapped_column(String(8), nullable=False)
+    problem: Mapped[str | None] = mapped_column(String(16))
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class LlmCall(Base):
     """Spending ledger for model calls: cost and sizes only, never prompts or code.
 

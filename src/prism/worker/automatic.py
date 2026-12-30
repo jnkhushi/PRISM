@@ -38,12 +38,12 @@ from prism.db.models import (
 )
 from prism.github.app_auth import (
     GitHubAppAuthError,
-    GitHubAppCredentials,
     end_installation_token,
-    mint_installation_token,
 )
 from prism.github.fetch import MAX_CHANGED_FILES
 from prism.github.rest import GitHubApiError, GitHubRestClient, PullDetail
+from prism.monitoring import SIGN_IN_HELP
+from prism.worker.sign_in import installation_token
 
 log = logging.getLogger("prism.worker.automatic")
 
@@ -83,10 +83,9 @@ def utcnow() -> datetime:
 def report_sign_in_failure(exc: GitHubAppAuthError) -> None:
     """Only the operator can put this right. The error names no key, token or answer of GitHub's."""
     log.error(
-        "GitHub App sign-in failed: %s. Reviews wait for up to %d days and go on by themselves. "
-        "Check the App's client ID, its private key file, that this key still exists in the App's "
-        "settings on GitHub, and this server's clock",
+        "GitHub App sign-in failed: %s. %s They wait for up to %d days",
         exc,
+        SIGN_IN_HELP,
         OUTAGE_GIVE_UP_AFTER.days,
     )
 
@@ -192,7 +191,7 @@ def _handle(
     pull: PullDetail | None = None
     try:
         with http_factory() as http:
-            pull = _ask_github(settings, http, target, key[1])
+            pull = _ask_github(factory, settings, http, target, key[1])
     except _Skip as exc:
         skip = str(exc)
     except _Later as exc:
@@ -295,15 +294,16 @@ def _target(session: Session, repository_id: uuid.UUID) -> _Target | None:
     return _Target(*row) if row else None
 
 
-def _ask_github(settings: Settings, http: httpx.Client, target: _Target, number: int) -> PullDetail:
+def _ask_github(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    http: httpx.Client,
+    target: _Target,
+    number: int,
+) -> PullDetail:
     try:
-        token = mint_installation_token(
-            http,
-            GitHubAppCredentials.from_settings(settings),
-            target.github_installation_id,
-            [target.github_repo_id],
-            api_url=settings.github_api_url,
-            api_version=settings.github_api_version,
+        token = installation_token(
+            factory, settings, http, target.github_installation_id, target.github_repo_id
         )
         try:
             pull = GitHubRestClient(

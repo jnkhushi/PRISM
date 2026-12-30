@@ -58,7 +58,7 @@ from prism.db.models import (
     Workspace,
     WorkspaceMember,
 )
-from prism.monitoring import queue_status
+from prism.monitoring import github_app_health, queue_status
 from prism.reviews import lock_jobs
 from prism.worker.maintenance import purge_expired
 
@@ -358,9 +358,14 @@ def check(db: Session, settings: Settings, now: datetime) -> dict[str, str]:
     overdue = db.scalar(
         select(func.count()).select_from(Subscription).where(Subscription.status == "PAST_DUE")
     )
+    key = "unknown: update the database first"
+    if current == newest:  # an older one may not have the table yet
+        app = github_app_health(db, now)
+        key = "ok" if app.status == "healthy" else f"{app.status}: {app.message}"
     return {
         "database_version": "ok" if current == newest else f"{current}, expected {newest}",
         "worker_and_queue": queue_status(db, settings, now),
+        "github_app_key": key,
         "reviews_failed_last_24h": f"{failed} of {total}" if failed else "ok",
         "payments_overdue": str(overdue) if overdue else "ok",
         "github_sign_in": "ok" if settings.github_app_client_secret else "not configured",

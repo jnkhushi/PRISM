@@ -66,7 +66,8 @@ Needs accounts that do not exist yet: a server, a domain name and a GitHub App.
    docker build -t prism-scanners:0.3.0 scanners-image
    docker compose --env-file deploy/production.env -f deploy/docker-compose.yml up -d --build
    ```
-9. **Check.** These must return 200: `/api/health`, `/api/health/ready`, `/api/health/worker`.
+9. **Check.** These must return 200: `/api/health`, `/api/health/ready`, `/api/health/worker`,
+   `/api/health/github`. The last one must also say `healthy`, a few seconds after the worker started.
    `/api/docs` must return 404. Sign in, install the App on a test repository, activate yourself
    (§2) and review one pull request.
 
@@ -169,7 +170,7 @@ after the backup, so repeat those deletions.
 
 | Key | Steps | Effect |
 |---|---|---|
-| GitHub App private key | Create a second key in GitHub, replace the file, `up -d --force-recreate worker`, check that a review runs, delete the old key in GitHub | None |
+| GitHub App private key | Create a second key in GitHub, replace the file, `up -d --force-recreate worker`, check that `/api/health/github` says `healthy`, delete the old key in GitHub | None |
 | GitHub client secret | Create a new one, update `production.env`, `up -d`, delete the old one | None |
 | Token encryption key | Move the old key to `PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS`, set a new key, raise `…_VERSION` by 1, `up -d`, run `prism-admin rotate-tokens`, then clear `…_PREVIOUS` | None |
 | Session secret | Replace it and `up -d` | Open pages must be reloaded |
@@ -179,13 +180,19 @@ after the backup, so repeat those deletions.
 
 ## 6. Watching
 
-Use any outside uptime service on these three addresses, every few minutes:
+Use any outside uptime service on these four addresses, every few minutes:
 
 | Address | A failure means |
 |---|---|
 | `/api/health` | The server, Caddy or the API is down |
 | `/api/health/ready` | The database is down |
 | `/api/health/worker` | `no-worker`: nothing is running reviews. `queue-stuck`: one has waited over 30 minutes. `scanners-failing`: no scanner worked in the latest review that reached scanning |
+| `/api/health/github` | `degraded`: the worker cannot sign in to GitHub as the App, so reviews wait. `problem` says whether the credentials are `missing`, `unreadable`, `invalid` or `refused`, and `message` what to check |
+
+`/api/health/github` answers 200 with `unknown` when no worker has confirmed the key for two hours, for
+example while GitHub is away. The address itself never asks GitHub. The worker does: when it starts,
+once an hour while the key works, and every five minutes while it does not, unless a review has just
+shown it. The warning goes away by itself after the first sign-in that works.
 
 `prism-admin check` gives the same and more in one list, and exits with 1 if anything needs you.
 
@@ -212,8 +219,8 @@ quote a single bad value: do not share it.
 | Symptom | First step |
 |---|---|
 | Reviews stay QUEUED | Look at the worker's logs; check `PRISM_DOCKER_GID` |
-| "worker not started" in its log | The App's private key is missing, unreadable or not a key. Check `PRISM_GITHUB_APP_KEY_PATH`, owner uid 10002 and mode 400 |
-| "GitHub App sign-in failed" in the worker's log | GitHub refuses the App's key, or its file cannot be used. Check `PRISM_GITHUB_APP_CLIENT_ID`, the key file, that the key is still listed in the App's settings on GitHub, and the server's clock (`timedatectl`). After replacing the file: `up -d --force-recreate worker`. Reviews wait up to three days and go on within 15 minutes. **The health addresses stay green, so watch the log for this** |
+| "worker not started" in its log | The App's private key is missing, unreadable or not a key. Check `PRISM_GITHUB_APP_KEY_PATH`, owner uid 10002 and mode 400. `/api/health/github` says which |
+| "GitHub App sign-in failed" in the worker's log | GitHub refuses the App's key, or its file cannot be used. Check `PRISM_GITHUB_APP_CLIENT_ID`, the key file, that the key is still listed in the App's settings on GitHub, and the server's clock (`timedatectl`). After replacing the file: `up -d --force-recreate worker`. Reviews wait up to three days and go on within 15 minutes. `/api/health/github` shows `degraded` until then |
 | "no scanner finished" in the worker's log, reviews FAILED | `docker image ls`: is `prism-scanners:0.3.0` there? The health addresses stay green, so watch the log for this |
 | "GitHub App token refused by PRISM" in its log | GitHub gave other permissions or repositories than requested. Run `prism-github-check` before any more reviews |
 | "Review incomplete" | Open the review; it names the scanner or file that failed |

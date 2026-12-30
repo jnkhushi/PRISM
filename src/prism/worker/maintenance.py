@@ -23,7 +23,6 @@ from time import monotonic
 from typing import NamedTuple
 
 import httpx
-from pydantic import SecretStr
 from sqlalchemy import Delete, delete, func, or_, select
 from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -46,8 +45,9 @@ from prism.db.models import (
     WorkerHeartbeat,
     Workspace,
 )
-from prism.github.app_auth import GitHubAppAuthError, GitHubAppCredentials, create_app_jwt
+from prism.github.app_auth import GitHubAppAuthError
 from prism.github.rest import GitHubApiError, GitHubRestClient
+from prism.worker.sign_in import SIGN_IN_INTERVAL, SignInCheck, as_app
 from prism.workspaces import mark_removed, mark_suspended
 
 log = logging.getLogger("prism.worker.maintenance")
@@ -213,16 +213,6 @@ def clean_sources(settings: Settings) -> int:
 # --- Installations ------------------------------------------------------------------------------
 
 
-def _as_app(settings: Settings, http: httpx.Client) -> GitHubRestClient:
-    jwt = create_app_jwt(GitHubAppCredentials.from_settings(settings))
-    return GitHubRestClient(
-        http,
-        api_url=settings.github_api_url,
-        api_version=settings.github_api_version,
-        token=SecretStr(jwt),
-    )
-
-
 def check_installations(
     db: Session, settings: Settings, http: httpx.Client, stop: threading.Event | None = None
 ) -> int:
@@ -235,7 +225,7 @@ def check_installations(
     """
     if not settings.github_app_ready:
         return 0
-    client = _as_app(settings, http)
+    client = as_app(settings, http)
     changes = in_a_row = 0
     first: Exception | None = None
     known = db.scalars(
@@ -305,7 +295,7 @@ def repeat_missed_events(
         )
     if not wanted:
         return 0
-    client = _as_app(settings, http)
+    client = as_app(settings, http)
     try:
         attempts, complete = client.list_webhook_attempts(
             utcnow() - MISSED_EVENTS_WINDOW, max_pages=MISSED_EVENTS_PAGES
@@ -428,10 +418,17 @@ class Housekeeping:
         stop: threading.Event | None = None,
     ) -> None:
         self._factory, self._settings, self._stop = factory, settings, stop
-        # Both are due at once: this worker may replace one that was killed.
-        self._sources_due = self._cycle_due = monotonic()
+        self._sign_in = SignInCheck(factory, settings)
+        # All are due at once: this worker may replace one that was killed.
+        self._sign_in_due = self._sources_due = self._cycle_due = monotonic()
 
     def run_if_due(self) -> None:
+        if monotonic() >= self._sign_in_due:
+            try:
+                self._sign_in.run()
+            except Exception as exc:
+                _report("GitHub App sign-in check", exc)
+            self._sign_in_due = monotonic() + SIGN_IN_INTERVAL.total_seconds()
         if monotonic() >= self._sources_due:
             clean_sources(self._settings)
             self._sources_due = monotonic() + SOURCE_INTERVAL.total_seconds()

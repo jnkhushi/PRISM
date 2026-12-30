@@ -29,7 +29,7 @@ from prism.api.workspaces import router as workspaces_router
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
 from prism.db.engine import make_engine
-from prism.monitoring import queue_status
+from prism.monitoring import github_app_health, queue_status
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -106,6 +106,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, 503)
         return JSONResponse({"status": status}, 200 if status == "ok" else 503)
+
+    @app.get("/api/health/github", tags=["ops"])
+    def github_health() -> JSONResponse:
+        """503 when the worker cannot sign in to GitHub as the App. Asks the database only."""
+        try:
+            with Session(engine) as session:
+                health = github_app_health(session, datetime.now(UTC))
+        except SQLAlchemyError:
+            return JSONResponse({"status": "unavailable"}, 503)
+        checked_at = health.checked_at.isoformat() if health.checked_at else None
+        return JSONResponse(
+            {**health._asdict(), "checked_at": checked_at},
+            503 if health.status == "degraded" else 200,
+        )
 
     return app
 

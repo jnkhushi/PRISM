@@ -69,6 +69,10 @@ AuthErrorCode = Literal[
 ]
 
 
+# What is wrong with the App's own credentials, for ``code="credentials"``.
+CredentialProblem = Literal["missing", "unreadable", "invalid", "refused"]
+
+
 class GitHubAppAuthError(Exception):
     """Authentication with GitHub failed. Messages never contain tokens or response bodies.
 
@@ -82,9 +86,11 @@ class GitHubAppAuthError(Exception):
         code: AuthErrorCode,
         status_code: int | None = None,
         retry_at: datetime | None = None,
+        problem: CredentialProblem | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
+        self.problem = problem
         self.status_code = status_code
         self.retry_at = retry_at
 
@@ -104,6 +110,7 @@ class GitHubAppCredentials:
                 "GitHub App is not configured: set PRISM_GITHUB_APP_CLIENT_ID and "
                 "PRISM_GITHUB_APP_PRIVATE_KEY_FILE",
                 code="credentials",
+                problem="missing",
             )
         path = settings.github_app_private_key_file
         try:
@@ -111,7 +118,9 @@ class GitHubAppCredentials:
         except (OSError, UnicodeDecodeError) as exc:
             # The path is not secret; its contents are, so they are never included.
             raise GitHubAppAuthError(
-                f"Cannot read GitHub App private key file: {path}", code="credentials"
+                f"Cannot read GitHub App private key file: {path}",
+                code="credentials",
+                problem="unreadable",
             ) from exc
         return cls(client_id=settings.github_app_client_id, private_key=SecretStr(pem))
 
@@ -148,7 +157,7 @@ def create_app_jwt(credentials: GitHubAppCredentials, *, now: datetime | None = 
     except ValueError, TypeError, jwt.PyJWTError:
         # Deliberately not chained: the original exception may describe the key material.
         raise GitHubAppAuthError(
-            "GitHub App private key is not a valid RSA key", code="credentials"
+            "GitHub App private key is not a valid RSA key", code="credentials", problem="invalid"
         ) from None
 
 
@@ -245,11 +254,13 @@ def _request_token(
 
     if response.status_code != 201:
         retry_at = rate_limited_until(response)
+        code = "rate_limited" if retry_at else _refusal_code(response.status_code)
         raise GitHubAppAuthError(
             f"GitHub refused the installation token request (HTTP {response.status_code})",
-            code="rate_limited" if retry_at else _refusal_code(response.status_code),
+            code=code,
             status_code=response.status_code,
             retry_at=retry_at,
+            problem="refused" if code == "credentials" else None,
         )
     return _parse_token_response(response, requested, repo_ids, now=now)
 

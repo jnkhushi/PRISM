@@ -33,6 +33,9 @@ A GitHub App key that is missing, unreadable or refused is treated the same way,
 that are already queued: they wait up to three days and go on by themselves once the key works. A
 queued review that has waited more than six hours still fails if GitHub then has another problem.
 
+`/api/health/github` and `prism-admin check` show whether GitHub accepts the App's key: `healthy`,
+`degraded` or `unknown`. The worker keeps this in one database row; customers do not see it.
+
 GitHub does not repeat a webhook that failed. While at least one repository has automatic reviews
 on, the worker asks GitHub every hour for failed `pull_request` webhooks of the last three days and
 has them sent again, at most 50 an hour and those tried least often first. It uses the App's own

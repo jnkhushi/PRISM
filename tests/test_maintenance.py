@@ -85,6 +85,9 @@ class Rows:
 
         return Result()
 
+    def get(self, _model: type, _id: int) -> None:
+        return None
+
     def add(self, row: Any) -> None:
         pass
 

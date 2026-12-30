@@ -56,7 +56,6 @@ from prism.github.app_auth import (
     InstallationToken,
     create_app_jwt,
     end_installation_token,
-    mint_installation_token,
     missing_permissions,
 )
 from prism.github.fetch import fetch_pull_source
@@ -73,6 +72,7 @@ from prism.worker.automatic import (
     start_due_reviews,
 )
 from prism.worker.maintenance import Housekeeping
+from prism.worker.sign_in import installation_token, note_sign_in
 
 log = logging.getLogger("prism.worker")
 
@@ -348,10 +348,11 @@ def load_github_source(
         ids = (installation.github_installation_id, repo.github_repo_id)
     if not settings.github_app_ready:
         raise SourceError("the PRISM GitHub App is not configured on this server")
-    return _read_pull_request(settings, http, ids, full_name, number, pinned, on_progress)
+    return _read_pull_request(factory, settings, http, ids, full_name, number, pinned, on_progress)
 
 
 def _read_pull_request(
+    factory: sessionmaker[Session],
     settings: Settings,
     http: httpx.Client,
     ids: tuple[int, int],
@@ -362,14 +363,7 @@ def _read_pull_request(
 ) -> ReviewSource:
     """``ids`` are GitHub's for the installation and the repository, ``pinned`` base and head."""
     try:
-        token = mint_installation_token(
-            http,
-            GitHubAppCredentials.from_settings(settings),
-            ids[0],
-            [ids[1]],
-            api_url=settings.github_api_url,
-            api_version=settings.github_api_version,
-        )
+        token = installation_token(factory, settings, http, ids[0], ids[1])
     except GitHubAppAuthError as exc:
         raise _token_problem(exc, settings, http, ids[0]) from None
     try:
@@ -653,6 +647,16 @@ def beat(factory: sessionmaker[Session], worker_id: str) -> None:
         session.commit()
 
 
+def _note_unusable_key(settings: Settings, exc: GitHubAppAuthError) -> None:
+    """Let the health address say why there is no worker. Does nothing else in the database."""
+    try:
+        engine = make_engine(settings.database_url.get_secret_value())
+        note_sign_in(sessionmaker(engine), exc.problem)
+        engine.dispose()
+    except Exception as error:
+        log.warning("the reason was not saved for the health address: %s", type(error).__name__)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="prism-worker")
     parser.add_argument("--once", action="store_true", help="exit when no job is waiting")
@@ -666,6 +670,7 @@ def main(argv: list[str] | None = None) -> int:
             create_app_jwt(GitHubAppCredentials.from_settings(settings))
         except GitHubAppAuthError as exc:
             log.error("worker not started: %s", exc)
+            _note_unusable_key(settings, exc)
             return 1
     engine = make_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     factory = sessionmaker(engine, expire_on_commit=False)

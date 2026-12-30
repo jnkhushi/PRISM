@@ -5,6 +5,8 @@ PostgreSQL 16. All primary keys are UUIDv7 (time-ordered, non-guessable enough f
 ---
 
 > **Implementation note (2026-12-14).** Added: `workspaces`, `finding_feedback`, `worker_heartbeats`, `llm_calls` (ledger only, unused), and workspace, repository and pull request columns on `audits`. See `src/prism/db/models.py`.
+>
+> **2026-12-30.** Added `github_app_status`: one row that says whether GitHub accepted the App's key the last time the worker used it.
 
 > **Implementation note (2026-12-11).** The review tables and endpoints built so far, and how they differ from this design (JSONB payloads instead of some tables; polling instead of SSE; fixture sources), are listed in [CURRENT_STATUS.md](CURRENT_STATUS.md#deviations-from-the-approved-design).
 
