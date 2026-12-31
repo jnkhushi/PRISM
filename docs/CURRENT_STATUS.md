@@ -1,6 +1,6 @@
 # Current status
 
-Updated 2026-12-29. This page records what is built, what is partial, and where the code
+Updated 2026-12-31. This page records what is built, what is partial, and where the code
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
 
@@ -68,8 +68,14 @@ The right-hand column says what has not been proven.
 
 Work log with evidence: [EXECUTION_LOG.md](EXECUTION_LOG.md). On 2026-12-27 a
 development GitHub App was registered and installed on the maintainer's account, and one check read a
-small pull request in a private test repository. That check was run by hand, not by CI. **User
-sign-in, webhooks and complete reviews are unproven on real GitHub, and there is no production App.**
+small pull request in a private test repository. That check was run by hand, not by CI. On
+2026-12-31 two parts of the validation against real GitHub passed, also by hand: steps 1–4 (App
+configuration, authentication, installation token, reading a pull request's files), and step 5a, the
+sign-in check of `prism-github-check`. Both are **REAL VERIFIED**; step 5a passed 17 checks with no
+warning or failure. **Step 5b (PRISM's own sign-in page, sessions and database) and steps 6–12 (webhooks,
+automatic and stored reviews, retries and the rest) are unverified, so the GitHub integration as a
+whole is not verified. There is no production App.** Evidence and limits:
+[GITHUB_VALIDATION.md](GITHUB_VALIDATION.md).
 
 | Area | Built | Proven by |
 |---|---|---|
@@ -176,9 +182,10 @@ Measured results on synthetic examples, with their limits, are in
 
 ## Still blocked or not built
 
-- **Proof against real GitHub.** The development App's read-only connection was checked once. Sign-in, a
-  complete stored review and webhooks are unproven, and no production App exists
-  ([GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
+- **Proof against real GitHub.** The development App's read-only connection (steps 1–4) and the sign-in
+  check (step 5a) are verified. Sign-in on PRISM's own page, webhooks, automatic reviews and a complete
+  stored review (step 5b and steps 6–12) are not, and no production App exists
+  ([GITHUB_VALIDATION.md](GITHUB_VALIDATION.md), [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
 - **O3** (sending code to an LLM provider). It blocks Phases 4–6 agents.
 - **Self-hosted deployment** (no VM yet). The containers and runbook are ready and were rehearsed locally.
 - OSV-Scanner, base-commit scanning, full DiffMap and AST context, triage, a connected AI verifier and evaluation on real pull requests.

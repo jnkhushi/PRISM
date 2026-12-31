@@ -3,8 +3,9 @@
 Updated 2026-12-31. The settings a real run needs, and twelve tests in order. How to register the
 App and what each permission is for is in [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md).
 
-**Steps 1–4 are verified against real GitHub, on the clean commit `c940fb4` (2026-12-31). Steps 5–12
-are not, so the GitHub integration as a whole is not verified.** A step counts only when its evidence exists. A green CI run is not evidence here: CI uses a simulated GitHub. Section 5
+**Steps 1–4 are verified against real GitHub on the clean commit `c940fb4`, and step 5a, the sign-in
+check, on the clean commit `9e300a1` (both 2026-12-31). Step 5b and steps 6–12 are not, so the GitHub
+integration as a whole is not verified.** A step counts only when its evidence exists. A green CI run is not evidence here: CI uses a simulated GitHub. Section 5
 has the results and their limits.
 
 ## 1. Settings
@@ -212,7 +213,8 @@ Then close the tunnel, switch the webhook off, and delete the validation folder 
 | 2. Authentication | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 2 of 2 tests passed |
 | 3. Installation token | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 2 of 2 tests passed |
 | 4. Reading the repository | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 13 checks passed, no warning or failure, and 1 of 1 test passed |
-| 5. Sign-in | Yes | No |
+| 5a. Sign-in check | Yes | **REAL VERIFIED** on `9e300a1`, 2026-12-31: 17 checks passed, no warning or failure |
+| 5b. Sign-in on PRISM's own page | Yes | No |
 | 6. Signature | Yes, with GitHub's published example | No |
 | 7. Duplicates | Yes | No |
 | 8. Automatic review | Yes | No |
@@ -222,9 +224,43 @@ Then close the tunnel, switch the webhook off, and delete the validation folder 
 | 12. Renamed, closed, draft | Yes | No |
 
 The integration is verified when all twelve have real evidence for the same commit. It is **not
-verified yet**: steps 5–12 have none.
+verified yet**: step 5b and steps 6–12 have none. Steps 1–4 ran on `c940fb4` and step 5a on `9e300a1`.
+Between those two commits only this document and [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md) changed,
+so the code was the same.
 
-### Latest run, 2026-12-31: steps 1–4 on a clean commit
+### Latest run, 2026-12-31: step 5a, sign-in
+
+| | |
+|---|---|
+| Command | `prism-github-check` with `--repo` and `--sign-in`, run once |
+| Time | 06:08:59–06:09:32 UTC |
+| Code | Commit `9e300a1` on `feature/automatic-reviews`. The working tree was completely clean before and after the run |
+| App and repository | the development GitHub App and a private test repository |
+| Callback | Plain `http` on `127.0.0.1`, port 8765, for this run only. It is registered in the App beside the usual port 8000 address |
+| Result | 17 passed, 0 warnings, 0 failed, 0 skipped |
+
+| Check | Result | What was shown |
+|---|---|---|
+| App and repository | Passed | The 13 checks of steps 1 and 4, again without a warning or failure |
+| Sign-in | Passed | A person signed in, in the browser, with the expected GitHub account |
+| Person's access | Passed | That person reaches the private test repository through the App |
+| Token renewal | Passed | A renewed token works for the same person |
+| Sign-out | Passed | GitHub confirmed the end of the renewed token |
+
+**Limits of this evidence**
+
+- Step 5a only. PRISM's own sign-in page, its sessions and its database (step 5b) are unverified.
+- The person signing in checked by eye that GitHub's page named the right App. The command cannot see
+  that page.
+- The first token was replaced by the renewal. That GitHub refuses it afterwards was not tested.
+- The run used port 8765, not PRISM's usual port 8000.
+- One person, who can read the repository. A person without access was not tried.
+
+**Tokens.** The sign-in tokens were held in memory only. The two read-only repository tokens of this
+run were not ended early and expire by about 07:09 UTC on 2026-12-31. The person's authorization of
+the App stays at GitHub until they remove it.
+
+### Run of 2026-12-31: steps 1–4 on a clean commit
 
 | | |
 |---|---|
