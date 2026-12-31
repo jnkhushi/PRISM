@@ -1,10 +1,10 @@
 # Validating PRISM against real GitHub
 
-Written 2026-12-30. The settings a real run needs, and twelve tests in order. How to register the
+Updated 2026-12-31. The settings a real run needs, and twelve tests in order. How to register the
 App and what each permission is for is in [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md).
 
-**Steps 1–4 are verified against real GitHub (2026-12-30). Steps 5–12 are not.** A step counts only
-when its evidence exists. A green CI run is not evidence here: CI uses a simulated GitHub. Section 5
+**Steps 1–4 are verified against real GitHub, on the clean commit `c940fb4` (2026-12-31). Steps 5–12
+are not, so the GitHub integration as a whole is not verified.** A step counts only when its evidence exists. A green CI run is not evidence here: CI uses a simulated GitHub. Section 5
 has the results and their limits.
 
 ## 1. Settings
@@ -208,10 +208,10 @@ Then close the tunnel, switch the webhook off, and delete the validation folder 
 
 | Step | Simulated | Real |
 |---|---|---|
-| 1. Configuration | Yes | **REAL VERIFIED**, 2026-12-30 05:00 UTC: 7 of 7 checks passed |
-| 2. Authentication | Yes | **REAL VERIFIED**, 2026-12-30 05:04 UTC: 2 of 2 tests passed |
-| 3. Installation token | Yes | **REAL VERIFIED**, 2026-12-30 05:04 UTC: 2 of 2 tests passed |
-| 4. Reading the repository | Yes | **REAL VERIFIED**, 2026-12-30 05:04–05:05 UTC: 13 checks passed with no warning or failure, and 1 of 1 test passed |
+| 1. Configuration | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 7 checks passed, no warning or failure |
+| 2. Authentication | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 2 of 2 tests passed |
+| 3. Installation token | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 2 of 2 tests passed |
+| 4. Reading the repository | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 13 checks passed, no warning or failure, and 1 of 1 test passed |
 | 5. Sign-in | Yes | No |
 | 6. Signature | Yes, with GitHub's published example | No |
 | 7. Duplicates | Yes | No |
@@ -221,26 +221,27 @@ Then close the tunnel, switch the webhook off, and delete the validation folder 
 | 11. Retry | Yes | No |
 | 12. Renamed, closed, draft | Yes | No |
 
-The integration is verified when all twelve have real evidence for the same commit.
+The integration is verified when all twelve have real evidence for the same commit. It is **not
+verified yet**: steps 5–12 have none.
 
-### Run of 2026-12-30: steps 1–4
+### Latest run, 2026-12-31: steps 1–4 on a clean commit
 
 | | |
 |---|---|
 | App | the development GitHub App |
 | Test repository | a private test repository, PR #1 |
-| Code | All steps 1–4: `cc55471` **plus uncommitted local changes, not a clean committed revision**. The complete four-step validation must be repeated against one clean commit before claiming consolidated verification |
+| Code | All steps 1–4: commit `c940fb4` on `feature/automatic-reviews`. The working tree was completely clean before and after the run |
 | Where | On the maintainer's computer, not in CI, without a database or Docker |
 
 | Step | Time (UTC) | What was shown |
 |---|---|---|
-| 1 | Started 05:00:51 | GitHub accepts the App's key. The App has Contents, Metadata and Pull requests, all read-only, and nothing else. It has one installation, limited to selected repositories. No webhook and no events are set, as intended for steps 1–5 |
-| 2 | Finished 05:04:37 | GitHub accepts the App's key and refuses a different key, which PRISM reports as refused credentials |
-| 3 | Finished 05:04:46 | A token reached the test repository only, carried the three read-only permissions, was valid for at most an hour, and was refused once PRISM had ended it. GitHub gave no token for a repository outside the installation |
-| 4 | Finished 05:04:55 (check) and 05:05:03 (test) | The one changed file (Python, 128 bytes) was fetched, matched its Git ID and GitHub's own list, and was deleted from the temporary folder |
+| 1 | 03:18:05–03:18:10 | GitHub accepts the App's key. The App has Contents, Metadata and Pull requests, all read-only, and nothing else. It has one installation, limited to selected repositories. No webhook and no events are set, as intended for steps 1–5 |
+| 2 | 03:18:10–03:18:17 | GitHub accepts the App's key and refuses a different key, which PRISM reports as refused credentials |
+| 3 | 03:18:17–03:18:27 | A token reached the test repository only, carried the three read-only permissions, was valid for at most an hour, and was refused once PRISM had ended it. GitHub gave no token for a repository outside the installation |
+| 4 | 03:18:27–03:18:44 (check) and 03:18:44–03:18:57 (test) | The one changed file (Python, 128 bytes) was fetched, matched its Git ID and GitHub's own list, and was deleted from the temporary folder |
 
 The repository's timestamps and the pull request's state, commit, comments and reviews were the same
-before and after steps 2–4.
+before and after the run.
 
 **Limits of this evidence**
 
@@ -254,4 +255,11 @@ before and after steps 2–4.
   reviews, retries, the database and the separation of customers. That is steps 5–12.
 
 **Tokens.** `prism-github-check` does not end its two repository tokens early. Both are read-only,
-were held in memory only and expire by about 06:05 UTC on 2026-12-30. The test file ended its own.
+were held in memory only and expire by about 04:19 UTC on 2026-12-31. The test file ended its own.
+
+### Earlier run, 2026-12-30: steps 1–4
+
+The same steps gave the same results, with the same App, repository and pull request, between
+05:00:51 and 05:05:03 UTC: 7 checks; 2 of 2 tests; 2 of 2 tests; 13 checks and 1 of 1 test. That run
+used `cc55471` plus uncommitted local changes, not a clean committed revision. The run of 2026-12-31
+replaces it as evidence.
