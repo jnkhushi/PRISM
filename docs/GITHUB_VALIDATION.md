@@ -1,11 +1,11 @@
 # Validating PRISM against real GitHub
 
-Updated 2026-12-31. The settings a real run needs, and twelve tests in order. How to register the
+Updated 2027-01-01. The settings a real run needs, and twelve tests in order. How to register the
 App and what each permission is for is in [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md).
 
-**Steps 1–4 are verified against real GitHub on the clean commit `c940fb4`, and step 5a, the sign-in
-check, on the clean commit `9e300a1` (both 2026-12-31). Step 5b and steps 6–12 are not, so the GitHub
-integration as a whole is not verified.** A step counts only when its evidence exists. A green CI run is not evidence here: CI uses a simulated GitHub. Section 5
+**Steps 1–5 are verified against real GitHub: steps 1–4 on the clean commit `c940fb4` and step 5a, the
+sign-in check, on `9e300a1` (both 2026-12-31), and step 5b, sign-in on PRISM's own page, on `e552df7`
+(2027-01-01). Steps 6–12 are not, so the GitHub integration as a whole is not verified.** A step counts only when its evidence exists. A green CI run is not evidence here: CI uses a simulated GitHub. Section 5
 has the results and their limits.
 
 ## 1. Settings
@@ -15,7 +15,7 @@ A setting that is missing, or blank, counts as not set.
 | Setting | Where the value comes from | Needed for steps | How to check it without showing it |
 |---|---|---|---|
 | `PRISM_GITHUB_APP_CLIENT_ID` | The App's page → About → Client ID. Not the numeric App ID | 1–12 | `prism-github-check`: *App sign-in* passes |
-| `PRISM_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` that GitHub downloaded, outside the project | 1–12 | The same line: GitHub accepts the key |
+| `PRISM_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` that GitHub downloaded, outside the project | 1–5a, 6–12 | The same line: GitHub accepts the key |
 | `PRISM_GITHUB_APP_SLUG` | The last part of `github.com/apps/<name>` | 1, 5 | No warning that it does not match |
 | `PRISM_GITHUB_APP_CLIENT_SECRET` | The App's page → Client secrets. Shown once, when it is made | 5–12 | `prism-github-check --sign-in` passes |
 | `PRISM_GITHUB_WEBHOOK_SECRET` | You make it (below), and paste the same value in the App's webhook settings | 6–12 | *Webhook deliveries* are accepted. HTTP 401 means that the two differ |
@@ -66,7 +66,8 @@ is `false` only while the sign-in address is plain `http`, so never in productio
 |---|---|
 | 1–4 | The first three settings and the installed development App. No database, no Docker |
 | 5a | Also the client secret and a browser |
-| 5b, 6–12 | A Postgres database for this validation alone, Docker for the scanners, and an address at which GitHub reaches PRISM |
+| 5b | Also a Postgres database for this validation alone, `prism-api` and `prism-ui`. No worker, Docker, public address or App key |
+| 6–12 | A Postgres database for this validation alone, Docker for the scanners, and an address at which GitHub reaches PRISM |
 
 **A database of its own.** `prism-api`, `prism-worker`, `alembic` and `prism-admin` use the database
 named in the `.env` of the folder they are started in. Do not start them in the project folder if
@@ -214,7 +215,7 @@ Then close the tunnel, switch the webhook off, and delete the validation folder 
 | 3. Installation token | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 2 of 2 tests passed |
 | 4. Reading the repository | Yes | **REAL VERIFIED** on `c940fb4`, 2026-12-31: 13 checks passed, no warning or failure, and 1 of 1 test passed |
 | 5a. Sign-in check | Yes | **REAL VERIFIED** on `9e300a1`, 2026-12-31: 17 checks passed, no warning or failure |
-| 5b. Sign-in on PRISM's own page | Yes | No |
+| 5b. Sign-in on PRISM's own page | Yes | **REAL VERIFIED** on `e552df7`, 2027-01-01: signed in, stayed signed in after a reload, signed out, signed in again |
 | 6. Signature | Yes, with GitHub's published example | No |
 | 7. Duplicates | Yes | No |
 | 8. Automatic review | Yes | No |
@@ -224,11 +225,47 @@ Then close the tunnel, switch the webhook off, and delete the validation folder 
 | 12. Renamed, closed, draft | Yes | No |
 
 The integration is verified when all twelve have real evidence for the same commit. It is **not
-verified yet**: step 5b and steps 6–12 have none. Steps 1–4 ran on `c940fb4` and step 5a on `9e300a1`.
-Between those two commits only this document and [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md) changed,
-so the code was the same.
+verified yet**: steps 6–12 have none. Steps 1–4 ran on `c940fb4`, step 5a on `9e300a1` and step 5b on
+`e552df7`. Between those commits only this document, [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md) and
+[CURRENT_STATUS.md](CURRENT_STATUS.md) changed, so the code was the same.
 
-### Latest run, 2026-12-31: step 5a, sign-in
+### Latest run, 2027-01-01: step 5b, sign-in on PRISM's own page
+
+| | |
+|---|---|
+| Time | 02:47–03:14 UTC |
+| Code | Commit `e552df7` on `feature/automatic-reviews`, with a clean working tree |
+| App and repository | the development GitHub App and a private test repository |
+| Database | Portable PostgreSQL 16.16, not installed as a service and used for this validation alone, with its own port, data folder and login. All migrations ran on an empty database |
+| Running | `prism-api` on port 8765 and `prism-ui` on port 8501, on `127.0.0.1` only. No worker, scanner or Docker. The App's private key was not given to PRISM |
+
+| Part | Time (UTC) | What was shown |
+|---|---|---|
+| 1. Sign in | 02:47 | PRISM showed the expected GitHub account and the private test repository. One user and one session were stored, the session as a hash. The stored tokens were encrypted; PRISM could decrypt them and GitHub accepted the access token |
+| 1. Reload | 03:05 | After a reload of the page `/api/me` answered 200, without a new sign-in, user or session |
+| 2. Sign out | 03:09–03:12 | *Sign out everywhere else* ended the other session. *Sign out* ended the last one and deleted the stored GitHub tokens. `/api/me` answered 200 before and 401 after, also when the page was reloaded with the old cookie |
+| 3. Sign in again | 03:13 | The same user record, one new session and one new token record. The ended session stayed refused |
+
+After part 3 there was still one user, workspace, membership, installation and repository, and they
+matched GitHub's own answers. `audit_log` held every sign-in, the ended session and the sign-out. No
+token, secret or sign-in code was in the logs, and none was readable in the database.
+
+**Limits of this evidence**
+
+- A second sign-in at 03:01, before the sign-out, was not planned. It reused the user and the token
+  record and added a second session: signing in again does not end the earlier session of the same
+  browser. That one ends after 12 hours without use.
+- Signing out deletes PRISM's copy of the GitHub tokens. It does not end them at GitHub, where an
+  access token lasts up to 8 hours.
+- Whether GitHub showed its authorization page at the first sign-in was not recorded. At the last one
+  it answered within two seconds, so it most likely skipped the page.
+- Tested only against the simulation: a refused authorization, a wrong, reused or expired `state`, and
+  the end of a session after 12 hours without use or 7 days.
+- Not shown: that GitHub refuses a wrong PKCE verifier. PRISM used the login that owns the tables, so
+  row-level security was not exercised.
+- One person and one repository, over plain `http` on one computer.
+
+### Run of 2026-12-31: step 5a, sign-in check
 
 | | |
 |---|---|
@@ -249,7 +286,8 @@ so the code was the same.
 
 **Limits of this evidence**
 
-- Step 5a only. PRISM's own sign-in page, its sessions and its database (step 5b) are unverified.
+- Step 5a only. This run did not cover PRISM's own sign-in page, its sessions and its database. Step 5b
+  did, later.
 - The person signing in checked by eye that GitHub's page named the right App. The command cannot see
   that page.
 - The first token was replaced by the renewal. That GitHub refuses it afterwards was not tested.

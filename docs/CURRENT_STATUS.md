@@ -1,6 +1,6 @@
 # Current status
 
-Updated 2026-12-31. This page records what is built, what is partial, and where the code
+Updated 2027-01-01. This page records what is built, what is partial, and where the code
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
 
@@ -72,9 +72,10 @@ small pull request in a private test repository. That check was run by hand, not
 2026-12-31 two parts of the validation against real GitHub passed, also by hand: steps 1–4 (App
 configuration, authentication, installation token, reading a pull request's files), and step 5a, the
 sign-in check of `prism-github-check`. Both are **REAL VERIFIED**; step 5a passed 17 checks with no
-warning or failure. **Step 5b (PRISM's own sign-in page, sessions and database) and steps 6–12 (webhooks,
-automatic and stored reviews, retries and the rest) are unverified, so the GitHub integration as a
-whole is not verified. There is no production App.** Evidence and limits:
+warning or failure. On 2027-01-01 step 5b, signing in and out on PRISM's own page with a separate
+database, was **REAL VERIFIED** too. **Steps 6–12 (webhooks, automatic and stored reviews, retries and
+the rest) are unverified, so the GitHub integration as a whole is not verified. There is no production
+App.** Evidence and limits:
 [GITHUB_VALIDATION.md](GITHUB_VALIDATION.md).
 
 | Area | Built | Proven by |
@@ -182,9 +183,9 @@ Measured results on synthetic examples, with their limits, are in
 
 ## Still blocked or not built
 
-- **Proof against real GitHub.** The development App's read-only connection (steps 1–4) and the sign-in
-  check (step 5a) are verified. Sign-in on PRISM's own page, webhooks, automatic reviews and a complete
-  stored review (step 5b and steps 6–12) are not, and no production App exists
+- **Proof against real GitHub.** The development App's read-only connection (steps 1–4) and
+  sign-in, also on PRISM's own page (step 5), are verified. Webhooks, automatic reviews and a complete
+  stored review (steps 6–12) are not, and no production App exists
   ([GITHUB_VALIDATION.md](GITHUB_VALIDATION.md), [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
 - **O3** (sending code to an LLM provider). It blocks Phases 4–6 agents.
 - **Self-hosted deployment** (no VM yet). The containers and runbook are ready and were rehearsed locally.

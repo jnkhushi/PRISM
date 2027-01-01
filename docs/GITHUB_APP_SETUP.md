@@ -1,6 +1,6 @@
 # Connecting PRISM to real GitHub
 
-Updated 2026-12-31. How to register PRISM's GitHub App, what it needs, and how to prove the
+Updated 2027-01-01. How to register PRISM's GitHub App, what it needs, and how to prove the
 connection step by step. GitHub's rules below were checked against docs.github.com on 2026-12-19, 2026-12-24 and 2026-12-30.
 
 ## Where things stand
@@ -9,22 +9,22 @@ connection step by step. GitHub's rules below were checked against docs.github.c
 |---|---|---|
 | App sign-in token (JWT signed with the App's key) | Yes | **Yes**, 2026-12-31, development App: the key is accepted and a different key is refused |
 | Read-only token for one repository, refused if GitHub grants anything else | Yes | **Yes**, 2026-12-31: one repository, read-only, refused once ended, and none given outside the installation. PRISM refusing a token that grants too much is tested only against the simulation |
-| User sign-in (OAuth web flow with PKCE, expiring tokens, single-use refresh) | Yes | **Partly**, 2026-12-31: with `prism-github-check --sign-in`, including renewing and ending the token. PRISM's own sign-in page, and that a used refresh or replaced token is refused, are unproven |
+| User sign-in (OAuth web flow with PKCE, expiring tokens, single-use refresh) | Yes | **Partly**: with `prism-github-check --sign-in` (2026-12-31), including renewing and ending the token, and on PRISM's own page (2027-01-01). That a used refresh or replaced token is refused is unproven |
 | Listing installations, repositories and open pull requests | Yes | **Partly**, 2026-12-31: as the App, and installations and repositories for one signed-in person |
 | Fetching a pull request's changed files by Git object ID | Yes | **Partly**, 2026-12-31: one small Python file in a private test repository. Renamed, deleted, binary and large files and forks are unproven |
 | Webhooks (uninstall, removed repositories, authorization revoked) | Yes | No |
 | Automatic reviews (`pull_request` webhook, then the worker asks GitHub) | Yes | No |
-| Sessions, access checks, reviews, reports | Yes, stored in Postgres | No |
+| Sessions, access checks, reviews, reports | Yes, stored in Postgres | **Partly**, 2027-01-01: sessions and the list of repositories for one person. Reviews, reports, and refusing a person without access are unproven |
 
 Every "Yes" is covered by tests against a simulated GitHub (`tests/github_fake.py`). The simulation
 follows GitHub's documentation. What it cannot prove is that the documentation, the App settings and
 PRISM agree in practice.
 
-### Real GitHub validation, 2026-12-31
+### Real GitHub validation, 2026-12-31 and 2027-01-01
 
-**The integration as a whole is not verified, because step 5b and steps 6–12 are not.** Steps 1–4 and
-5a of the twelve steps in [GITHUB_VALIDATION.md](GITHUB_VALIDATION.md) have real evidence, from the
-development GitHub App and PR #1 of a private test repository:
+**The integration as a whole is not verified, because steps 6–12 are not.** Steps 1–5 of the
+twelve steps in [GITHUB_VALIDATION.md](GITHUB_VALIDATION.md) have real evidence, from the development
+GitHub App and PR #1 of a private test repository:
 
 | Step | Result | Evidence |
 |---|---|---|
@@ -33,11 +33,12 @@ development GitHub App and PR #1 of a private test repository:
 | 3. Installation token | **REAL VERIFIED** | 2 of 2 tests passed. 03:18:17–03:18:27 UTC |
 | 4. Reading the pull request's files | **REAL VERIFIED** | 13 checks passed, no warning or failure, and 1 of 1 test passed. 03:18:27–03:18:57 UTC |
 | 5a. Sign-in with `prism-github-check` | **REAL VERIFIED** | 17 checks passed, no warning or failure: sign-in, access to the repository, renewing and ending the token. 06:08:59–06:09:32 UTC |
-| 5b, 6–12. Sign-in on PRISM's own page, webhooks, automatic reviews, queue, stored reviews, retries, renamed, closed and draft pull requests | **Unverified** | Tested only against the simulation |
+| 5b. Sign-in on PRISM's own page | **REAL VERIFIED** | Signed in, stayed signed in after a reload, signed out, signed in again. The old session was refused and the stored tokens were deleted. 2027-01-01, 02:47–03:14 UTC |
+| 6–12. Webhooks, automatic reviews, queue, stored reviews, retries, renamed, closed and draft pull requests | **Unverified** | Tested only against the simulation |
 
-Steps 1–4 ran against the clean commit `c940fb4` and step 5a against the clean commit `9e300a1`, both on
-`feature/automatic-reviews`; the working tree was completely clean before and after each run. Only
-documentation changed between the two commits. The integration counts as verified only when all twelve steps
+Steps 1–4 ran against the clean commit `c940fb4`, step 5a against `9e300a1` and step 5b against
+`e552df7`, all on `feature/automatic-reviews` with a clean working tree. Only documentation changed
+between these commits. Steps 1–5a ran on 2026-12-31. The integration counts as verified only when all twelve steps
 have evidence for the same commit. The evidence covers one person and one pull request with one small Python file,
 and "read-only" rests on the permissions GitHub reported: no write was attempted. All limits, and how
 the tokens were handled, are in section 5 of that guide.
@@ -130,7 +131,7 @@ run, with the expected result and the evidence for each test, is in
 |---|---|---|---|
 | 1. Tests without Docker or Postgres | The GitHub client, sign-in rules, key formats, the screens | Nothing shared | **Available** |
 | 2. `prism-github-check` | The real App: its key, permissions, installation, the private repository, the pull request, fetching its files; optionally a real sign-in | The App and `.env` values. No Docker, no database | **Built**, tested against the simulation. Run against real GitHub by hand, not by CI: on 2026-12-27, and on 2026-12-30 and 2026-12-31 without and with `--repo`. No step failed. Run with `--sign-in` once, on 2026-12-31: every check passed |
-| 3. Full local run | Sign-in, sessions, access checks, a stored review with real scanners | A Postgres database and Docker for PRISM alone | Waiting for permission to use a database and Docker |
+| 3. Full local run | Sign-in, sessions, access checks, a stored review with real scanners | A Postgres database and Docker for PRISM alone | **Partly done**, 2027-01-01: sign-in and sessions, with a database of its own. The rest waits for permission to use Docker |
 | 4. Production | Webhooks, HTTPS, the production App | A server and a domain | Not started |
 
 ### Stage 1: tests without shared infrastructure
@@ -272,5 +273,5 @@ done.** Use a private test repository of your own, never a customer's.
 
 - Whether GitHub's real answers match the simulation in every field PRISM reads. Stage 2
   shows differences one step at a time. They did match for one small pull request. Renamed, deleted,
-  binary and large files are unproven. The sign-in check of step 5a met no difference either.
+  binary and large files are unproven. Sign-in (steps 5a and 5b) met no difference either.
 - Rate limits during repository listing for accounts with many repositories.
