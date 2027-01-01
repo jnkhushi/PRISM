@@ -31,12 +31,18 @@ CWE_FAMILY = {
     "CWE-798": SECRET_FAMILY,
     "CWE-22": "path-traversal",
     "CWE-94": "code-injection",
+    "CWE-918": "ssrf",
 }
-# Bandit files these under a CWE that other tools use for something else.
+# Bandit files these under a CWE that stands for a different problem.
 RULE_FAMILY = {
     "bandit:B102": "code-injection",
     "bandit:B307": "code-injection",
+    "bandit:B310": "ssrf",  # CWE-22
+    "bandit:B502": "tls-version",  # CWE-327, like a weak hash
+    "bandit:B503": "tls-version",
+    "bandit:B504": "tls-version",
     "bandit:B506": "deserialization",
+    "bandit:B609": "command-injection",
 }
 
 
@@ -44,6 +50,8 @@ def family(item: ScannerFinding) -> str:
     special = RULE_FAMILY.get(f"{item.tool}:{item.rule_id}")
     if special is not None:
         return special
+    if item.category == "OTHER_SECURITY":
+        return f"{item.tool}:{item.rule_id}"  # a shared CWE is too broad to call them the same
     if item.cwe and item.cwe in CWE_FAMILY:
         return CWE_FAMILY[item.cwe]
     return f"{item.category}:{item.cwe or item.rule_id}"

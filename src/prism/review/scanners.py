@@ -160,12 +160,14 @@ class _GitleaksLeak(_Loose):
 
 BANDIT_CATEGORY = {
     **dict.fromkeys(("B602", "B603", "B604", "B605", "B606", "B607", "B404"), "INJECTION_COMMAND"),
-    "B608": "INJECTION_SQL",
-    **dict.fromkeys(("B301", "B302", "B403", "B506"), "UNSAFE_DESERIALIZATION"),
+    **dict.fromkeys(("B601", "B609"), "INJECTION_COMMAND"),
+    **dict.fromkeys(("B608", "B610", "B611"), "INJECTION_SQL"),
+    **dict.fromkeys(("B301", "B302", "B403", "B506", "B614"), "UNSAFE_DESERIALIZATION"),
     **dict.fromkeys(("B303", "B304", "B305", "B324", "B413"), "CRYPTO_WEAKNESS"),
     **dict.fromkeys(("B105", "B106", "B107"), "SECRET_EXPOSURE"),
     **dict.fromkeys(("B102", "B307"), "INJECTION_CODE"),
     "B202": "PATH_TRAVERSAL",
+    "B310": "SSRF",
     **dict.fromkeys(("B323", "B501", "B502", "B503", "B504"), "INSECURE_CONFIG"),
 }
 BANDIT_SECRET_MESSAGE = "Possible hard-coded password (value removed)."  # noqa: S105

@@ -292,7 +292,7 @@ Conflicts are resolved by explicit rules, and every override is recorded on the 
 ### Q5. How are line numbers mapped accurately to GitHub diffs?
 
 - **Canonical coordinate system:** `(path_at_head, line_number_at_head)` — 1-based, in the file content fetched at the pinned `head_sha`. All tools (scanners run on the head snapshot, agent tools read the head snapshot) use this.
-- **Normalisation:** files are read as bytes, decoded UTF-8 with replacement, and line splitting uses `\n` after normalising `\r\n` → `\n` (GitHub counts lines the same way). Files with no trailing newline handled explicitly. Binary files skipped.
+- **Normalisation:** files are read as bytes, decoded UTF-8 with replacement, and line splitting uses `\n` after normalising `\r\n` and a lone `\r` → `\n`, which is how Python and the scanners number lines. (In a file with a lone `\r`, GitHub may show a lower line number.) Files with no trailing newline handled explicitly. Binary files skipped.
 - **DiffMap:** from the PR files endpoint (`patch` field, unified diff) we parse each hunk header `@@ -a,b +c,d @@` and walk lines (`+`, `-`, ` `) to compute:
   - `added_lines[path]` — head line numbers added by the PR;
   - `commentable_lines[path]` — head line numbers that appear in the diff (added or context), i.e. valid for inline review comments with `side: RIGHT`;

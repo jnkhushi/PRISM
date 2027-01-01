@@ -53,10 +53,14 @@ class ReviewSource:
 
 
 def normalise_text(data: bytes) -> str | None:
-    """Decode a file as GitHub counts lines; None for binary content."""
+    """Decode a file with the line numbers Python and the scanners use; None for binary content.
+
+    Python ends a line at a lone carriage return too. Counting it as part of the line would shift
+    every scanner result below it, so its evidence check would fail and the result be dismissed.
+    """
     if b"\0" in data:
         return None
-    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     return text[:-1] if text.endswith("\n") else text
 
 

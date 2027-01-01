@@ -8,6 +8,10 @@ new rules, [baseline-image-0.2.0.json](evaluation/baseline-image-0.2.0.json).
 person who wrote the rules. They show which patterns PRISM catches. They do **not** predict its
 accuracy on a real repository, and no group is a blind test. Do not quote "100%" to a customer.
 
+**Not measured again since.** Engine 0.6.0 (2027-01-01) changed line endings, grouping, titles and
+coverage notes, but no scanner rule. The figures here are still those of engine 0.5.0; see
+"Engine 0.6.0" below for what was checked.
+
 | Group | Problems found | Before the new rules | False alarms (medium and above) | All false alarms |
 |---|---|---|---|---|
 | Used while writing rules | 15 of 15 | 10 of 15 | 0 of 15 | 1 of 15 |
@@ -52,6 +56,21 @@ Every report lists these gaps too.
 
 The baseline in step 2 already showed which kept-apart cases were missed, before the rules were
 written. That is one more reason not to call them a blind test.
+
+## Engine 0.6.0: what was checked
+
+The scanners were not run for this change. What follows is a replay, not a new accuracy figure.
+
+| Check | Engine 0.5.0 | Engine 0.6.0 |
+|---|---|---|
+| The recorded real scan of the sample pull request | 8 findings | The same 8, unchanged |
+| A pickle call below a lone carriage return | Rejected as not matching the code | Reported |
+| A file whose declared encoding can hide code (UTF-7) | Review called complete | Review called partial, file named |
+| Different problems that share a CWE, on nearby lines (4 pairs) | Merged | Kept apart |
+| 50 commits of this repository, with ruff's copies of the Bandit rules standing in for Bandit | 148 findings | The same 148; 3 with a clearer title |
+
+The last row also shows what was **not** improved: of the 52 findings those commits added, 41 were
+LOW notes. PRISM still lists them, after the more serious ones.
 
 ## Not measured
 

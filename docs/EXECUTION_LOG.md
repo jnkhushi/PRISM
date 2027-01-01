@@ -2,6 +2,25 @@
 
 Facts only: what was done, the evidence, what blocks progress and what is next. Newest first.
 
+## 2027-01-01: review engine 0.6.0
+
+**Result:** five ways a review could mislead its reader were found by reading the engine against
+Bandit 1.9.4's published rules, and fixed. No scanner rule, verdict rule or screen changed.
+
+- A lone carriage return shifted line numbers, so real medium findings below it were rejected.
+- A declared encoding that can hide code did not make the review partial.
+- Invisible and text-reordering characters were shown as they are in the evidence.
+- Different problems that share a CWE were merged when close together, and some titles said more
+  than the rule had found.
+- A report did not say which changed files only the secret scan covers.
+
+**Evidence:** `tests/test_review_accuracy.py`: 21 of its 30 tests fail on engine 0.5.0 and all pass
+now. Whole suite on Windows: 978 passed, 0 failed, 436 skipped (416 need PostgreSQL, 19 the scanner
+image, 1 Linux). Before and after: [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md).
+
+**Not done:** the three real scanners and the PostgreSQL tests were not run on this engine.
+**Next:** run the 73 evaluation cases with the real scanner image.
+
 ## 2026-12-14: from demo to pilot-ready code
 
 **Result:** the code for reviewing GitHub pull requests is built and tested locally. PRISM has **no
