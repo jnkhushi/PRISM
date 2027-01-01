@@ -44,6 +44,7 @@ from prism.db.models import (
     UserSession,
     WorkspaceMember,
 )
+from prism.github.rest import GitHubApiError
 from prism.github.user_oauth import revoke_grant
 from prism.reviews import delete_reviews
 from prism.workspaces import owner_count
@@ -130,8 +131,8 @@ def disconnect_github(
     revoked = False
     try:
         token = user_access_token(db, keys, settings, http, user_id, utcnow())
-    except ReauthRequiredError:
-        token = None
+    except ReauthRequiredError, GitHubApiError:
+        token = None  # leaving PRISM must work without GitHub, too
     if token is not None and settings.github_app_client_secret is not None:
         revoked = revoke_grant(
             http,

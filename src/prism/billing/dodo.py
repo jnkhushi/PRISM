@@ -1,7 +1,7 @@
 """Dodo Payments adapter (hosted checkout, merchant of record).
 
-Written from the provider's API reference and OpenAPI files, read on 2026-12-15 and again on
-2026-12-29: https://docs.dodopayments.com/api-reference and .../developer-resources/webhooks. It
+Written from the provider's API reference and OpenAPI files, read on 2026-12-15, 2026-12-29
+and 2027-01-01: https://docs.dodopayments.com/api-reference and .../developer-resources/webhooks. It
 has not run against the real service yet: that needs an account, which the project owner must open.
 ``docs/BILLING.md`` lists what to check in test mode first.
 
@@ -9,7 +9,6 @@ Webhooks follow the Standard Webhooks specification: HMAC-SHA256 over ``id.times
 """
 
 import base64
-import binascii
 import hashlib
 import hmac
 import json
@@ -17,7 +16,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -31,6 +30,7 @@ from prism.billing.provider import (
     SubscriptionState,
     WebhookEvent,
 )
+from prism.core.crypto import webhook_key
 
 TEST_HOST = "https://test.dodopayments.com"
 LIVE_HOST = "https://live.dodopayments.com"
@@ -38,6 +38,8 @@ LIVE_NAME = "dodo"
 TEST_NAME = "dodo_test"
 TIMEOUT_SECONDS = 15.0
 WEBHOOK_TOLERANCE_SECONDS = 300
+PAGE_SIZE = 100  # the most the provider returns at once
+MAX_PAGES = 20
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 
 STATUS = {
@@ -74,6 +76,12 @@ class _Subscription(_Model):
     cancel_at_next_billing_date: bool = False
     scheduled_change: _ScheduledChange | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class _ListedSubscription(_Model):
+    subscription_id: str = Field(pattern=ID_RE.pattern)
+    status: str
+    product_id: str
 
 
 class _Payment(_Model):
@@ -215,6 +223,29 @@ class DodoBilling:
             cancel_at_period_end=sub.cancel_at_next_billing_date,
         )
 
+    def running_since(self, since: datetime) -> list[str]:
+        found = []
+        for page in range(MAX_PAGES):
+            params = {
+                "created_at_gte": since.astimezone(UTC).isoformat(),
+                "page_size": str(PAGE_SIZE),
+                "page_number": str(page),  # the first page is 0
+            }
+            items = self._call("GET", "/subscriptions", params=params).get("items")
+            if not isinstance(items, list):
+                raise BillingError("the payment provider returned an unknown list", temporary=False)
+            listed = [_parse(_ListedSubscription, item) for item in items]
+            found += [
+                s.subscription_id
+                for s in listed
+                # The account may sell other things, too. Those are none of PRISM's business.
+                if s.product_id in self._products.values()
+                and STATUS.get(s.status) not in ("PENDING", "ENDED")
+            ]
+            if len(items) < PAGE_SIZE:
+                break
+        return found
+
     def payments(self, subscription_id: str) -> list[Payment]:
         return [
             Payment(
@@ -334,13 +365,9 @@ class DodoBilling:
 
 
 def sign(secret: SecretStr, delivery_id: str, stamp: str, body: bytes) -> str:
-    raw = secret.get_secret_value().removeprefix("whsec_")
-    try:
-        key = base64.b64decode(raw, validate=True)
-    except binascii.Error, ValueError:
-        raise BadSignatureError from None
-    if len(key) < 16:
-        raise BadSignatureError  # an empty or tiny key would let anyone sign
+    key = webhook_key(secret)
+    if key is None:
+        raise BadSignatureError
     digest = hmac.new(key, f"{delivery_id}.{stamp}.".encode() + body, hashlib.sha256).digest()
     return "v1," + base64.b64encode(digest).decode()
 

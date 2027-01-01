@@ -29,12 +29,15 @@ NEEDED_EVENTS = (
     "subscription.active",
     "subscription.renewed",
     "subscription.on_hold",
+    "subscription.past_due",
     "subscription.cancelled",
+    "subscription.expired",
     "subscription.plan_changed",
     "payment.succeeded",
     "payment.failed",
     "refund.succeeded",
     "dispute.lost",
+    "dispute.accepted",
 )
 
 

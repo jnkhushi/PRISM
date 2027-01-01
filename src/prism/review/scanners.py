@@ -116,6 +116,7 @@ class _BanditError(_Loose):
 class _BanditOutput(_Loose):
     results: list[_BanditIssue]
     errors: list[_BanditError] = []
+    metrics: dict[str, Any] | None = None  # one entry for each file it read, and "_totals"
 
 
 class _OgPos(_Loose):
@@ -141,9 +142,15 @@ class _OgError(_Loose):
     path: str | None = None
 
 
+class _OgPaths(_Loose):
+    scanned: list[str] | None = None
+
+
 class _OgOutput(_Loose):
     results: list[_OgResult]
     errors: list[_OgError] = []
+    paths: _OgPaths | None = None
+    skipped_rules: list[Any] = []
 
 
 class _GitleaksLeak(_Loose):
@@ -271,7 +278,10 @@ def parse_opengrep(stdout: str) -> list[ScannerFinding]:
 
 
 def parse_gitleaks(stdout: str) -> list[ScannerFinding]:
-    leaks = [_GitleaksLeak.model_validate(item) for item in json.loads(stdout or "[]")]
+    items = json.loads(stdout)
+    if not isinstance(items, list):  # it writes [] when it finds nothing, so this is no answer
+        raise ValueError("gitleaks output is not a list")
+    leaks = [_GitleaksLeak.model_validate(item) for item in items]
     out = []
     for leak in leaks:
         # Secrets must arrive redacted (run_scanners.py uses --redact). Anything else means
@@ -307,6 +317,36 @@ def unreadable_files(tool: str, stdout: str) -> tuple[tuple[str, ...], int]:
         return (), 0
     paths = {container_path(name) for name in names if name}
     return tuple(sorted(paths)), sum(1 for name in names if not name)
+
+
+# The files each tool must have read for its silence about them to mean anything.
+EXPECTED_SUFFIXES: dict[str, tuple[str, ...]] = {"bandit": (".py",), "opengrep": (".py", ".pyi")}
+
+
+def unread_files(tool: str, stdout: str, head: Snapshot) -> tuple[str, ...]:
+    """Python files that the tool does not name among those it read.
+
+    Both list what they read. Without this check, a scan that could read nothing (a permission, a
+    mount that is empty) would look the same as one that found nothing.
+    """
+    names: list[str] | None = None
+    if tool == "bandit":
+        metrics = _BanditOutput.model_validate_json(stdout).metrics
+        names = list(metrics) if metrics is not None else None
+    elif tool == "opengrep":
+        paths = _OgOutput.model_validate_json(stdout).paths
+        names = paths.scanned if paths is not None else None
+    if names is None:
+        return ()
+    read = set(names)
+    suffixes = EXPECTED_SUFFIXES[tool]
+    return tuple(
+        sorted(p for p in head.files if p.endswith(suffixes) and f"{CONTAINER_SRC}{p}" not in read)
+    )
+
+
+def _skipped_rules(tool: str, stdout: str) -> int:
+    return len(_OgOutput.model_validate_json(stdout).skipped_rules) if tool == "opengrep" else 0
 
 
 PARSERS: dict[str, Callable[[str], list[ScannerFinding]]] = {
@@ -349,10 +389,16 @@ def interpret(raw: RawScannerResult) -> tuple[ScannerRun, list[ScannerFinding]]:
     try:
         findings = PARSERS[raw.tool](raw.stdout)
         unreadable, unnamed = unreadable_files(raw.tool, raw.stdout)
+        skipped = _skipped_rules(raw.tool, raw.stdout)
     except (ValidationError, ValueError) as exc:
         reason = str(exc) if isinstance(exc, UnsafeScannerOutput) else "output failed validation"
         return run(ScannerStatus.INVALID_OUTPUT, error=reason), []
-    error = f"the tool reported {unnamed} error(s) without naming a file" if unnamed else None
+    problems = []
+    if unnamed:
+        problems.append(f"the tool reported {unnamed} error(s) without naming a file")
+    if skipped:
+        problems.append(f"the tool did not run {skipped} of its rules")
+    error = "; ".join(problems) or None
     return run(ScannerStatus.SUCCEEDED, len(findings), error, unreadable), findings
 
 

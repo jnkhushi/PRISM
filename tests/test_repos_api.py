@@ -295,6 +295,23 @@ def test_failed_refresh_requires_sign_in_again(
     assert response.json()["type"].endswith("/reauth-required")
 
 
+@pytest.mark.parametrize("status", [429, 500, 502, 503])
+def test_github_trouble_does_not_sign_anyone_out(
+    client: TestClient, world: FakeGitHub, db: Session, status: int
+) -> None:
+    sign_in(client)
+    _expire_access_token(db)
+    good = world.refresh_response
+    world.refresh_response = httpx.Response(status, text="<html>Unicorn!</html>")
+
+    response = client.get("/api/repositories")
+
+    assert response.status_code == 502
+    assert response.json()["type"].endswith("/github-unreachable")
+    world.refresh_response = good  # the stored refresh token was kept, so it goes on
+    assert client.get("/api/repositories").status_code == 200
+
+
 def test_expired_refresh_token_is_not_sent(
     client: TestClient, world: FakeGitHub, db: Session
 ) -> None:

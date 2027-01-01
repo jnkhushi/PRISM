@@ -58,6 +58,9 @@ def get_github_client_factory(
             raise ProblemError(
                 401, "reauth-required", "Sign in with GitHub again", detail=exc.reason
             ) from None
+        except GitHubApiError as exc:
+            db.rollback()
+            raise github_problem(exc) from None
         return GitHubRestClient(
             http,
             api_url=settings.github_api_url,

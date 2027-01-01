@@ -54,7 +54,7 @@ Needs accounts that do not exist yet: a server, a domain name and a GitHub App.
    ```
 6. **Settings.** Copy `deploy/production.env.example` to `deploy/production.env`, fill it in and
    run `chmod 600 deploy/production.env`. PRISM refuses to start with unsafe settings, such as
-   short keys or plain http.
+   plain http, or keys and payment webhook secrets that it could not use.
 7. **Base images.** They are pinned by digest in `deploy/Dockerfile` and
    `deploy/docker-compose.yml`, so they never change by themselves, **not even for security fixes**.
    Renew them monthly and after any serious notice: `docker pull <image>:<tag>`, then

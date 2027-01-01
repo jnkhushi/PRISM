@@ -34,6 +34,7 @@ from prism.review.scanners import (
     ScannerRunner,
     interpret,
     missing_tool,
+    unread_files,
 )
 from prism.review.source import ReviewSource, Snapshot
 from prism.review.verification import (
@@ -44,7 +45,7 @@ from prism.review.verification import (
     priority,
 )
 
-ENGINE_VERSION = "0.6.0"
+ENGINE_VERSION = "0.7.0"
 
 NOT_CHECKED = (
     "Dependency vulnerabilities: PRISM has no dependency scanner yet.",
@@ -159,6 +160,11 @@ def _scan(
             )
             continue
         run, items = interpret(raw)
+        if run.status is ScannerStatus.SUCCEEDED and (
+            unread := unread_files(tool, raw.stdout, source.head)
+        ):
+            both = tuple(sorted({*run.unreadable, *unread}))
+            run = run.model_copy(update={"unreadable": both})
         items, dropped = _without_test_asserts(items)
         test_asserts += dropped
         if len(items) > MAX_FINDINGS_PER_TOOL:
@@ -245,14 +251,17 @@ def _not_python(manifest: Manifest) -> tuple[str, ...]:
     """Say how much of the change only the secret scan covers."""
     read = [f for f in manifest.files if f.excluded_reason is None and f.status != "removed"]
     others = [f.path for f in read if not f.is_python]
+    stubs = [f.path for f in read if f.path.endswith(".pyi")]
+    notes = (f"Bandit does not read type stubs: {_paths(stubs)}",) if stubs else ()
     if not others:
-        return ()
+        return notes
     if len(others) == len(read):
         return (
             "This pull request changes no Python file that PRISM could read, so the code rules had "
             f"nothing to check. Only the secret scan covers: {_paths(others)}",
         )
     return (
+        *notes,
         f"{len(others)} of {len(read)} changed files are not Python, so only the secret scan "
         f"covers them: {_paths(others)}",
     )
@@ -293,7 +302,18 @@ def _coverage_gaps(manifest: Manifest, runs: list[ScannerRun], head: Snapshot) -
 
 
 def _top(cluster: dedupe.Cluster) -> ScannerFinding:
-    return max(cluster.members, key=lambda m: (m.severity.rank, m.confidence.rank))
+    """The result that names the finding. An import only does so when nothing else is as serious."""
+    return max(
+        cluster.members,
+        key=lambda m: (m.severity.rank, not dedupe.is_import_note(m), m.confidence.rank),
+    )
+
+
+def _messages(cluster: dedupe.Cluster) -> tuple[str, ...]:
+    """What the tools said. An import may be far away, so its line is given, too."""
+    said = [m.message for m in cluster.members]
+    said += [f"Line {m.start_line}: {m.message}" for m in cluster.imports]
+    return tuple(dict.fromkeys(said))
 
 
 def _verify(
@@ -414,6 +434,7 @@ def run_review(
     events.emit(Stage.DEDUPLICATION, "STARTED")
     valid_items = [item for item, result in checked if result.valid]
     clusters = dedupe.deduplicate(valid_items, source.head, added, redactor)
+    clusters = dedupe.fold_imports(clusters, source.head)
     # Findings that failed the evidence gate are never merged into valid ones.
     failed_clusters = [
         dedupe.Cluster(
@@ -482,8 +503,10 @@ def run_review(
             start_line=cluster.start_line,
             end_line=cluster.end_line,
             introduced=cluster.introduced,
-            sources=tuple(sorted({f"{m.tool}:{m.rule_id}" for m in cluster.members})),
-            messages=tuple(dict.fromkeys(m.message for m in cluster.members)),
+            sources=tuple(
+                sorted({f"{m.tool}:{m.rule_id}" for m in cluster.members + cluster.imports})
+            ),
+            messages=_messages(cluster),
             evidence=ev,
             status=verdict.status,
             status_reason=verdict.reason,

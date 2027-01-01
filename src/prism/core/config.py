@@ -16,6 +16,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from prism.billing.plans import PAID_PLANS, read_price
+from prism.core.crypto import decode_key, webhook_key
 
 
 class Settings(BaseSettings):
@@ -165,6 +166,9 @@ class Settings(BaseSettings):
                 "billing needs PRISM_BILLING_API_KEY, PRISM_BILLING_WEBHOOK_SECRET and "
                 "PRISM_BILLING_PRODUCT_TEAM"
             )
+        if not webhook_key(self.billing_webhook_secret):
+            # Every message about a payment would be refused, and nobody would notice.
+            raise ValueError("PRISM_BILLING_WEBHOOK_SECRET must be the provider's whsec_... value")
         if len(set(self.billing_products.values())) < len(self.billing_products):
             raise ValueError("each plan needs its own product ID")
         for plan, price in self.billing_prices.items():
@@ -238,8 +242,12 @@ class Settings(BaseSettings):
                 problems.append(f"PRISM_{name.upper()} must use https")
         for name in ("session_secret", "token_encryption_key"):
             value = getattr(self, name)
-            if value is None or len(value.get_secret_value()) < 43:  # 32 bytes in base64
+            # A key that cannot be read would otherwise only show when the first person signs in.
+            if value is None or not _is_key(value):
                 problems.append(f"PRISM_{name.upper()} must be a generated key")
+        previous = self.token_encryption_key_previous
+        if previous is not None and not _is_key(previous):
+            problems.append("PRISM_TOKEN_ENCRYPTION_KEY_PREVIOUS must be the earlier key")
         if (
             self.session_secret is not None
             and self.token_encryption_key is not None
@@ -282,6 +290,14 @@ class Settings(BaseSettings):
         return self.github_app_ready or bool(
             self.github_app_client_id and self.github_app_key_on_worker
         )
+
+
+def _is_key(value: SecretStr) -> bool:
+    try:
+        decode_key(value.get_secret_value(), name="key")
+    except ValueError:
+        return False
+    return True
 
 
 def _url_password(url: str) -> str:

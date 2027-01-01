@@ -2,6 +2,37 @@
 
 Facts only: what was done, the evidence, what blocks progress and what is next. Newest first.
 
+## 2027-01-01: engine 0.7.0, lost purchases, sign-out at GitHub
+
+**Result, reviews (engine 0.7.0):**
+
+- A Bandit note about an import (B403 to B409) becomes a source of the finding whose line uses that
+  import. It stays listed when nothing uses it, when one is new and the other old, or when PRISM
+  cannot tell. The sample pull request goes from 8 findings to 6.
+- A Python file that Bandit or Opengrep skipped without an error now makes the review partial.
+- A missing or empty Gitleaks report counted as "nothing found". It is a scanner failure now.
+- Opengrep rules that did not run are reported.
+
+**Result, payments:** the hourly check also looks for purchases PRISM never heard of. Before, a
+customer whose first webhooks were all lost had paid and got nothing. A second subscription is
+written to the activity list once a day instead of every hour. `prism-billing-check` also asks for the
+`past_due`, `expired` and `dispute.accepted` events.
+
+**Result, sign-in:** signing out of the last browser ends the GitHub token at GitHub too. Signing in
+again ends the same browser's earlier session. A short GitHub outage while a token is renewed no
+longer asks people to sign in again.
+
+**Result, set-up:** production refuses keys it could not decode, and billing refuses a webhook secret
+it could not use. Both showed up only when the first person signed in or paid.
+
+**Evidence:** whole suite on Windows with a separate, temporary PostgreSQL 16.16: 1,495 passed, 0
+failed, 20 skipped (19 need the scanner container, 1 Linux), 7 that need real GitHub not selected.
+`alembic check` found no difference between models and migrations. Type and style checks passed.
+The engine was compared with 0.6.0 by replay: [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md).
+
+**Not done:** the real scanners were not run. Nothing was sent to GitHub or Dodo. The screenshots of
+the sample review still show 8 findings.
+
 ## 2027-01-01: import and call grouping fixed
 
 **Result:** engine 0.6.0 had begun to list an XML, FTP or Telnet import separately from a call of the

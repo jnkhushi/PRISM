@@ -9,8 +9,9 @@ person who wrote the rules. They show which patterns PRISM catches. They do **no
 accuracy on a real repository, and no group is a blind test. Do not quote "100%" to a customer.
 
 **Not measured again since.** Engine 0.6.0 (2027-01-01) changed line endings, grouping, titles and
-coverage notes, but no scanner rule. The figures here are still those of engine 0.5.0; see
-"Engine 0.6.0" below for what was checked.
+coverage notes, and 0.7.0 folds notes about imports into the finding that uses them. No scanner rule
+changed. The figures here are still those of engine 0.5.0; see "Engine 0.6.0" and "Engine 0.7.0"
+below for what was checked.
 
 | Group | Problems found | Before the new rules | False alarms (medium and above) | All false alarms |
 |---|---|---|---|---|
@@ -71,6 +72,22 @@ The scanners were not run for this change. What follows is a replay, not a new a
 
 The last row also shows what was **not** improved: of the 52 findings those commits added, 41 were
 LOW notes. PRISM still lists them, after the more serious ones.
+
+## Engine 0.7.0: what was checked
+
+Again a replay. Except in the first row, ruff's copies of the Bandit rules stood in for Bandit.
+
+| Check | Engine 0.6.0 | Engine 0.7.0 |
+|---|---|---|
+| The recorded real scan of the sample pull request | 8 findings | 6. The two import notes are now sources of the shell and pickle findings |
+| The 73 examples: problems found | 22 of 38 | The same 22 |
+| The 73 examples: correct code reported | 3 of 33 | The same 3 |
+| The 73 examples: all findings | 32, of them 13 LOW | 25, of them 6 LOW |
+| Installed Python packages: all findings | 4,615 | 4,479. 136 import notes were folded, no other finding was lost |
+| The same, MEDIUM and HIGH | 370 and 30 | 370 and 30 |
+
+The stand-in knows only Bandit's rules, so "22 of 38" is not PRISM's detection rate. Fewer findings
+means less to read, not better detection.
 
 ## Not measured
 

@@ -315,6 +315,27 @@ def test_idle_timeout(client: TestClient, db: Session) -> None:
     assert client.get("/api/me").status_code == 401
 
 
+def test_signing_in_again_ends_this_browsers_earlier_session(
+    client: TestClient, db: Session
+) -> None:
+    first = _sign_in(client)
+    second = _sign_in(client)  # the browser still sends the first cookie
+    assert first != second
+    row = db.get(UserSession, sha256_hex(first))
+    assert row is not None and row.revoked_at is not None
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE, second)
+    assert client.get("/api/me").status_code == 200
+
+
+def test_signing_in_elsewhere_leaves_other_browsers_alone(client: TestClient, db: Session) -> None:
+    first = _sign_in(client)
+    client.cookies.clear()
+    _sign_in(client)
+    row = db.get(UserSession, sha256_hex(first))
+    assert row is not None and row.revoked_at is None
+
+
 # --- Signing out -------------------------------------------------------------------------------
 
 
@@ -351,6 +372,27 @@ def test_logout_revokes_session_server_side(client: TestClient, db: Session) -> 
     assert client.get("/api/me").status_code == 401
     actions = db.scalars(select(AuditLogEntry.action).order_by(AuditLogEntry.id)).all()
     assert actions == ["login", "logout"]
+
+
+def test_last_sign_out_ends_the_token_at_github(client: TestClient, github: FakeGitHub) -> None:
+    first = _sign_in(client)
+    client.cookies.clear()
+    _sign_in(client)
+    client.post("/api/auth/logout", headers={"X-CSRF-Token": _csrf(client)})
+    assert github.tokens_revoked == []  # the other browser still needs it
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE, first)
+    client.post("/api/auth/logout", headers={"X-CSRF-Token": _csrf(client)})
+    assert github.tokens_revoked == [ACCESS_TOKEN]
+    assert github.grants_revoked == []  # signing in again asks for no new authorization
+
+
+def test_sign_out_works_while_github_is_away(client: TestClient, github: FakeGitHub) -> None:
+    _sign_in(client)
+    token = _csrf(client)
+    github.overrides[f"/applications/{CLIENT_ID}/token"] = httpx.Response(503)
+    assert client.post("/api/auth/logout", headers={"X-CSRF-Token": token}).status_code == 204
+    assert client.get("/api/me").status_code == 401
 
 
 def test_secure_flag_is_set_by_default(

@@ -30,7 +30,7 @@ from prism.db.models import (
     User,
     Workspace,
 )
-from prism.github.rest import GitHubInstallation, GitHubRestClient
+from prism.github.rest import GitHubApiError, GitHubInstallation, GitHubRestClient
 from prism.github.user_oauth import GitHubOAuthError, refresh_user_token
 from prism.workspaces import join
 
@@ -57,6 +57,8 @@ def user_access_token(
     user_id: uuid.UUID,
     now: datetime,
 ) -> SecretStr:
+    """Raises ``ReauthRequiredError`` when only a new sign-in helps, and ``GitHubApiError`` when
+    GitHub gives no answer."""
     row = db.get(GitHubUserToken, user_id)
     if row is None:
         raise ReauthRequiredError("no_token")
@@ -87,6 +89,8 @@ def user_access_token(
         )
     except GitHubOAuthError as exc:
         logger.info("GitHub token refresh failed for a user (%s)", exc.code)
+        if exc.temporary:  # the refresh token is still good
+            raise GitHubApiError("GitHub did not renew a sign-in", code="unreachable") from None
         raise ReauthRequiredError("refresh_failed") from None
 
     user = db.get(User, user_id)
@@ -104,6 +108,17 @@ def _decrypt(keys: AuthKeys, blob: bytes, user_id: uuid.UUID, kind: str) -> Secr
         # Wrong key (e.g. rotated without migration) or tampered data: never use it.
         logger.warning("Stored GitHub token for a user could not be decrypted")
         raise ReauthRequiredError("undecryptable") from None
+
+
+def stored_access_token(db: Session, keys: AuthKeys, user_id: uuid.UUID) -> SecretStr | None:
+    """The token as it is stored, expired or not, or None. Asks GitHub nothing."""
+    row = db.get(GitHubUserToken, user_id)
+    if row is None:
+        return None
+    try:
+        return _decrypt(keys, row.access_token_enc, user_id, "access")
+    except ReauthRequiredError:
+        return None
 
 
 @dataclass(frozen=True)

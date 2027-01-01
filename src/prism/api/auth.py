@@ -19,6 +19,7 @@ from prism.api.deps import (
     SettingsDep,
     limit_sign_in,
 )
+from prism.api.github_access import stored_access_token
 from prism.api.schemas import MeResponse, MeUser
 from prism.api.sessions import (
     LOGIN_STATE_TTL,
@@ -31,6 +32,7 @@ from prism.api.sessions import (
     create_session,
     csrf_token_for,
     record_audit,
+    resolve_session,
     revoke_session,
     start_login,
     store_user_tokens,
@@ -46,6 +48,7 @@ from prism.github.user_oauth import (
     build_authorize_url,
     exchange_code,
     fetch_user,
+    revoke_token,
 )
 
 router = APIRouter(prefix="/api", tags=["auth"])
@@ -153,6 +156,11 @@ def github_callback(
         db.commit()
         return _to_ui(settings, "github_error")
 
+    # Signing in again replaces this browser's sign-in. Its cookie is about to be overwritten, so
+    # the old one would only stay valid for whoever had copied it.
+    earlier = resolve_session(db, request.cookies.get(SESSION_COOKIE), now)
+    if earlier is not None:
+        revoke_session(earlier, now)
     user = upsert_user(db, github_user, now)
     act_as_user(db, user.id)
     store_user_tokens(db, keys.cipher, user, tokens, now)
@@ -188,9 +196,17 @@ def me(auth: AuthDep, keys: AuthKeysDep) -> MeResponse:
 
 
 @router.post("/auth/logout", status_code=204)
-def logout(request: Request, auth: CsrfAuthDep, settings: SettingsDep, db: DbDep) -> Response:
-    """Revoke the current session (FR-AUTH-4)."""
+def logout(
+    request: Request,
+    auth: CsrfAuthDep,
+    settings: SettingsDep,
+    keys: AuthKeysDep,
+    db: DbDep,
+    http: GitHubHttpDep,
+) -> Response:
+    """Revoke the current session (FR-AUTH-4). The last one also ends the GitHub token."""
     now = utcnow()
+    token = None
     revoke_session(auth.session, now)
     others = exists().where(
         UserSession.user_id == auth.user.id,
@@ -199,9 +215,20 @@ def logout(request: Request, auth: CsrfAuthDep, settings: SettingsDep, db: DbDep
         UserSession.expires_at > now,
     )
     if not db.scalar(select(others)):  # nobody is signed in, so the GitHub token is not needed
+        token = stored_access_token(db, keys, auth.user.id)
         db.execute(delete(GitHubUserToken).where(GitHubUserToken.user_id == auth.user.id))
     record_audit(db, "logout", "success", actor_user_id=auth.user.id, client_ip=_client_ip(request))
     db.commit()
+    if token is not None and settings.github_app_client_secret is not None:
+        # Only after PRISM forgot it. If GitHub does not answer, it still ends within 8 hours.
+        revoke_token(
+            http,
+            api_url=settings.github_api_url,
+            api_version=settings.github_api_version,
+            client_id=settings.github_app_client_id or "",
+            client_secret=settings.github_app_client_secret,
+            access_token=token,
+        )
     response = Response(status_code=204)
     response.delete_cookie(
         SESSION_COOKIE, path="/", secure=settings.session_cookie_secure, httponly=True

@@ -279,6 +279,9 @@ SAFE = {
         ("UI_BASE_URL", "http://prism.example.com"),
         ("SESSION_SECRET", "generate-me"),
         ("SESSION_SECRET", "b" * 43),
+        ("SESSION_SECRET", "a" * 50),  # long enough, but not 32 bytes: nobody could sign in
+        ("TOKEN_ENCRYPTION_KEY", "not!a!key!" * 5),
+        ("TOKEN_ENCRYPTION_KEY_PREVIOUS", "cut-off-when-it-was-copied"),
         ("GITHUB_WEBHOOK_SECRET", "short"),
     ],
 )

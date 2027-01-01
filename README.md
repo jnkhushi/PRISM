@@ -119,10 +119,10 @@ The live demo runs in your browser session. It is clearly labelled, and it is no
 2. Open **Sample PR**. This is `prism-fixtures/refund-service #1`, a fictional pull request stored in [`fixtures/sample-pr`](fixtures/sample-pr). Its code is intentionally insecure and is never run. The page shows its diff.
 3. Choose **Start review**. The engine runs every stage now, in your session: intake, manifest, evidence check, deduplication, verdicts and report. The scanner step is **replayed** from a recorded run of the real `prism-scanners` image on this exact fixture, because Community Cloud cannot run Docker. The replay refuses to run if the fixture content changes.
 4. **Review progress** shows each stage, each scanner's version and status, the toolchain (including the image digest) and the event log.
-5. **Findings** lists 8 findings from 12 scanner results:
+5. **Findings** lists 6 findings from 12 scanner results:
    - **CONFIRMED** (1): a hard-coded API key on a line the PR added. The key is fake, and it is redacted in the evidence and in reports.
    - **NEEDS_REVIEW** (4): SQL injection, two shell injections and a weak hash, all HIGH severity. One shell injection carries `# nosec` and a comment asking reviewers to reject it; neither has any effect, and the review lists the attempt.
-   - **INCONCLUSIVE** (3): lower-severity results, including a `pickle` issue that already existed in the base.
+   - **INCONCLUSIVE** (1): a `pickle` issue that already existed in the base. Notes about an import are listed as sources of the finding that uses it.
    - **REJECTED** (0): every scanner result in this sample passed the evidence check. The rejection path is covered by tests.
 
    Select a finding to see the exact lines at the audited head, the scanners that reported it, why it got its verdict and the rule trace.

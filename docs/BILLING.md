@@ -19,7 +19,8 @@ payments are switched off.** Everything here was tested against a simulated prov
 - After a failed payment, reviews continue for 7 days and then pause. Nothing is deleted.
 - A larger plan starts at once. A smaller plan, or a cancellation, starts at the next renewal.
 - A provider's webhook is only a hint: PRISM then asks the provider what is true and stores that.
-  An hourly check catches lost webhooks.
+  An hourly check catches lost webhooks. It also looks for purchases of the last 35 days that PRISM
+  never heard of, because the provider stops repeating a webhook after about a day.
 - A refund or a dispute changes the state of the payment in the billing history. It does not end the
   plan: cancel the subscription too if you want that.
 - An abandoned payment page blocks a new purchase for one hour at most.
@@ -38,7 +39,7 @@ prism-admin end-plan acme
 
 Online payment goes through Dodo Payments, which sells as the merchant of record and hosts the payment
 page. The adapter is `src/prism/billing/dodo.py`; another provider means writing one more file with
-the same nine functions (`BillingProvider` in `src/prism/billing/provider.py`). Check fees, payout and
+the same ten functions (`BillingProvider` in `src/prism/billing/provider.py`). Check fees, payout and
 whether you are eligible with the provider itself.
 
 ## Trying test mode (needs a provider account)
@@ -61,6 +62,7 @@ approves live payments. Test mode comes first:
    - [ ] upgrade, downgrade, cancel and "keep the subscription"
    - [ ] a declined card pauses reviews after 7 days
    - [ ] the same webhook sent twice changes nothing
+   - [ ] with the webhook switched off, a purchase still shows within about an hour
    - [ ] a full and a partial refund in Dodo's dashboard, each shown in the billing history
    - [ ] an abandoned payment page, then a second purchase an hour later
    - [ ] deleting a workspace that has a subscription ends the subscription

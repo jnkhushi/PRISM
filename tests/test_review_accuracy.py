@@ -7,6 +7,7 @@ No scanner runs here. Where line numbers matter, they come from Python's own par
 import ast
 import json
 import linecache
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,14 @@ OPENGREP_SSRF = "prism.python.ssrf.request-data"
 
 def _review(files: dict[str, str], *issues: dict[str, Any], opengrep: str | None = None) -> Any:
     return run_review(_source(files), FakeRunner(all_ok(_bandit(*issues), opengrep)))
+
+
+def _review_new(
+    files: dict[str, str], *issues: dict[str, Any], before: dict[str, str] | None = None
+) -> Any:
+    """The same, with nothing in the files before the pull request except ``before``."""
+    source = replace(_source(files), base=_snapshot(before or {}))
+    return run_review(source, FakeRunner(all_ok(_bandit(*issues))))
 
 
 def _issue(test_id: str, line: int, code: str, cwe: int, severity: str = "MEDIUM") -> Any:
@@ -133,6 +142,8 @@ IMPORT_AND_CALL = [
     pytest.param("B409", "B319", 20, id="xml.dom.pulldom"),
 ]
 
+HIGH_IMPORTS = ("B401", "B402")
+
 
 @pytest.mark.parametrize(("import_rule", "call_rule", "cwe"), IMPORT_AND_CALL)
 def test_an_import_joins_the_call_it_is_for(import_rule: str, call_rule: str, cwe: int) -> None:
@@ -148,15 +159,18 @@ def test_an_import_joins_the_call_it_is_for(import_rule: str, call_rule: str, cw
     assert finding.severity is Severity.MEDIUM  # the higher of the two
 
 
-@pytest.mark.parametrize(("import_rule", "call_rule", "cwe"), IMPORT_AND_CALL)
-def test_an_import_far_from_its_call_stays_separate(
+@pytest.mark.parametrize(
+    ("import_rule", "call_rule", "cwe"), [p for p in IMPORT_AND_CALL if p.values[0] in HIGH_IMPORTS]
+)
+def test_a_serious_import_far_from_its_call_stays_separate(
     import_rule: str, call_rule: str, cwe: int
 ) -> None:
+    """Bandit rates importing telnetlib or ftplib HIGH, so those are no mere notes."""
     files = {"app.py": "import module\n\n\n\nmodule.call()"}
     result = _review(
         files,
-        _issue(import_rule, 1, "import module", cwe, "LOW"),
-        _issue(call_rule, 5, "module.call()", cwe, "MEDIUM"),
+        _issue(import_rule, 1, "import module", cwe, "HIGH"),
+        _issue(call_rule, 5, "module.call()", cwe, "HIGH"),
     )
     assert len(result.findings) == 2
 
@@ -200,6 +214,210 @@ def test_imports_that_share_a_problem_family_still_join(
         _issue(call_rule, 3, "module.call()", cwe, "HIGH"),
     )
     assert len(result.findings) == 1
+
+
+# --- A note about an import belongs to the finding that uses it ----------------------------------
+
+GAP = "\n" * 20
+SHELL = "subprocess.run(command, shell=True)"
+
+
+def _noted(
+    statement: str,
+    call: str,
+    note: tuple[str, int] = ("B404", 78),
+    problem: tuple[str, int] = ("B602", 78),
+    *,
+    before: dict[str, str] | None = None,
+) -> tuple[Finding, ...]:
+    """Review ``statement`` with ``call`` far below it, each with Bandit's result."""
+    findings: tuple[Finding, ...] = _review_new(
+        {"app.py": f"{statement}{GAP}{call}"},
+        _issue(note[0], 1, statement, note[1], "LOW"),
+        _issue(problem[0], 21, call, problem[1], "HIGH"),
+        before=before,
+    ).findings
+    return findings
+
+
+@pytest.mark.parametrize(
+    ("statement", "call", "note", "problem"),
+    [
+        pytest.param("import subprocess", SHELL, ("B404", 78), ("B602", 78), id="subprocess"),
+        pytest.param("import subprocess as sp", "sp.run(x)", ("B404", 78), ("B603", 78), id="as"),
+        pytest.param("from subprocess import run", "run(x)", ("B404", 78), ("B603", 78), id="from"),
+        pytest.param(
+            "from subprocess import run as r", "r(x)", ("B404", 78), ("B603", 78), id="from-as"
+        ),
+        pytest.param("import pickle", "pickle.loads(x)", ("B403", 502), ("B301", 502), id="pickle"),
+        pytest.param("import shelve", "shelve.open(x)", ("B403", 502), ("B301", 502), id="shelve"),
+        pytest.param(
+            "import xml.etree.ElementTree as ET",
+            "ET.parse(x)",
+            ("B405", 20),
+            ("B314", 20),
+            id="etree",
+        ),
+        pytest.param(
+            "from xml.etree import ElementTree",
+            "ElementTree.parse(x)",
+            ("B405", 20),
+            ("B314", 20),
+            id="etree-from",
+        ),
+        pytest.param("import xml.sax", "xml.sax.parse(x)", ("B406", 20), ("B317", 20), id="sax"),
+        pytest.param(
+            "from xml.dom import expatbuilder",
+            "expatbuilder.parse(x)",
+            ("B407", 20),
+            ("B316", 20),
+            id="expatbuilder",
+        ),
+        pytest.param(
+            "import xml.dom.minidom",
+            "xml.dom.minidom.parse(x)",
+            ("B408", 20),
+            ("B318", 20),
+            id="minidom",
+        ),
+        pytest.param(
+            "from xml.dom.pulldom import parse",
+            "parse(x)",
+            ("B409", 20),
+            ("B319", 20),
+            id="pulldom",
+        ),
+    ],
+)
+def test_import_note_is_part_of_the_finding_that_uses_it(
+    statement: str, call: str, note: tuple[str, int], problem: tuple[str, int]
+) -> None:
+    (finding,) = _noted(statement, call, note, problem)
+    assert finding.sources == tuple(sorted((f"bandit:{note[0]}", f"bandit:{problem[0]}")))
+    # Everything else is the other finding's: the import only adds its name and its line.
+    (alone,) = _review_new(
+        {"app.py": f"{statement}{GAP}{call}"}, _issue(problem[0], 21, call, problem[1], "HIGH")
+    ).findings
+    assert finding.model_copy(update={"sources": (), "messages": ()}) == alone.model_copy(
+        update={"sources": (), "messages": ()}
+    )
+    assert finding.messages[:1] == alone.messages
+    assert finding.messages[1].startswith("Line 1: ")
+
+
+@pytest.mark.parametrize(
+    ("statement", "call", "note", "problem"),
+    [
+        pytest.param(
+            "import subprocess", "os.system(command)", ("B404", 78), ("B605", 78), id="os.system"
+        ),
+        pytest.param(
+            "import os, subprocess", "os.system(x)", ("B404", 78), ("B605", 78), id="same-statement"
+        ),
+        pytest.param(
+            "import pickle", "shelve.open(path)", ("B403", 502), ("B301", 502), id="other-wrapper"
+        ),
+        pytest.param(
+            "import pickle, shelve", "shelve.open(x)", ("B403", 502), ("B301", 502), id="one-of-two"
+        ),
+        pytest.param("import pickle", "yaml.load(x)", ("B403", 502), ("B506", 20), id="yaml"),
+        pytest.param(
+            "import xml.sax", "xml.dom.minidom.parse(x)", ("B406", 20), ("B318", 20), id="other-xml"
+        ),
+        pytest.param(
+            "import subprocess", "subprocess.run(KEY)", ("B404", 78), ("B105", 259), id="a-secret"
+        ),
+        pytest.param(
+            "from subprocess import *", "run(x)", ("B404", 78), ("B603", 78), id="star-import"
+        ),
+        pytest.param(
+            "from .subprocess import run", "run(x)", ("B404", 78), ("B603", 78), id="own-module"
+        ),
+        pytest.param("import subprocess", "run(x", ("B404", 78), ("B603", 78), id="broken-code"),
+    ],
+)
+def test_import_note_stays_when_nothing_shows_it_is_the_same_module(
+    statement: str, call: str, note: tuple[str, int], problem: tuple[str, int]
+) -> None:
+    findings = _noted(statement, call, note, problem)
+    assert {f.sources for f in findings} == {(f"bandit:{note[0]}",), (f"bandit:{problem[0]}",)}
+
+
+def test_import_note_without_any_other_finding_stays() -> None:
+    files = {"app.py": "import subprocess"}
+    (finding,) = _review_new(files, _issue("B404", 1, "import subprocess", 78, "LOW")).findings
+    assert (finding.title, finding.severity) == ("Import of the subprocess module", Severity.LOW)
+
+
+def test_import_note_does_not_join_a_finding_in_another_file() -> None:
+    result = _review_new(
+        {"a.py": "import subprocess", "b.py": f"import subprocess\n\n\n\n\n{SHELL}"},
+        {**_issue("B404", 1, "import subprocess", 78, "LOW"), "filename": "/scan/src/a.py"},
+        {**_issue("B602", 6, SHELL, 78, "HIGH"), "filename": "/scan/src/b.py"},
+    )
+    assert {(f.path, f.sources) for f in result.findings} == {
+        ("a.py", ("bandit:B404",)),
+        ("b.py", ("bandit:B602",)),
+    }
+
+
+@pytest.mark.parametrize("old", ["import subprocess", SHELL])
+def test_old_and_new_are_not_mixed(old: str) -> None:
+    """A new import must not make an old call look new, nor disappear into it; and the reverse."""
+    findings = _noted("import subprocess", SHELL, before={"app.py": old})
+    assert {(f.sources, f.introduced) for f in findings} == {
+        (("bandit:B404",), old != "import subprocess"),
+        (("bandit:B602",), old != SHELL),
+    }
+
+
+def test_import_note_joins_the_most_serious_of_several_findings_once() -> None:
+    text = f"import subprocess{GAP}subprocess.run(a){GAP}{SHELL}{GAP}{SHELL}"
+    result = _review_new(
+        {"app.py": text},
+        _issue("B404", 1, "import subprocess", 78, "LOW"),
+        _issue("B603", 21, "subprocess.run(a)", 78, "LOW"),
+        _issue("B602", 41, SHELL, 78, "HIGH"),
+        _issue("B602", 61, SHELL, 78, "HIGH"),
+    )
+    with_note = [f.start_line for f in result.findings if "bandit:B404" in f.sources]
+    assert with_note == [41]
+    assert [f.start_line for f in result.findings] == [41, 61, 21]
+
+
+def test_repeated_imports_are_each_named_by_line() -> None:
+    text = f"import subprocess{GAP}import subprocess{GAP}{SHELL}"
+    (finding,) = _review_new(
+        {"app.py": text},
+        _issue("B404", 1, "import subprocess", 78, "LOW"),
+        _issue("B404", 21, "import subprocess", 78, "LOW"),
+        _issue("B602", 41, SHELL, 78, "HIGH"),
+    ).findings
+    assert [m[:8] for m in finding.messages[1:]] == ["Line 1: ", "Line 21:"]
+
+
+def test_import_whose_quote_does_not_match_is_not_folded() -> None:
+    """A result that failed the evidence check stays visible as rejected."""
+    findings = _review_new(
+        {"app.py": f"import subprocess{GAP}{SHELL}"},
+        _issue("B404", 1, "import something_else", 78, "LOW"),
+        _issue("B602", 21, SHELL, 78, "HIGH"),
+    ).findings
+    assert [(f.sources, f.status) for f in findings] == [
+        (("bandit:B602",), VerificationStatus.NEEDS_HUMAN_REVIEW),
+        (("bandit:B404",), VerificationStatus.REJECTED),
+    ]
+
+
+def test_finding_is_named_after_the_call_and_not_the_import_beside_it() -> None:
+    """Both LOW, and Bandit is surer of the import, which used to give the finding its title."""
+    call = {**_issue("B606", 2, "subprocess.run(x)", 78, "LOW"), "issue_confidence": "MEDIUM"}
+    (finding,) = _review_new(
+        {"app.py": "import subprocess\nsubprocess.run(x)"},
+        {**_issue("B404", 1, "import subprocess", 78, "LOW"), "issue_confidence": "HIGH"},
+        call,
+    ).findings
+    assert finding.title == "Process started without a shell; check where its input comes from"
 
 
 def test_same_request_from_two_scanners_is_one_finding() -> None:

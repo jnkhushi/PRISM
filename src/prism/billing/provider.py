@@ -79,6 +79,9 @@ class BillingProvider(Protocol):
 
     def fetch(self, subscription_id: str) -> SubscriptionState: ...
 
+    def running_since(self, since: datetime) -> list[str]:
+        """Subscriptions to PRISM's plans that were bought after ``since`` and have not ended."""
+
     def payments(self, subscription_id: str) -> list[Payment]: ...
 
     def subscription_of(self, payment_id: str) -> str | None: ...

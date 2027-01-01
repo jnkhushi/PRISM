@@ -46,6 +46,9 @@ on, the worker asks GitHub every hour for failed `pull_request` webhooks of the 
 has them sent again, at most 50 an hour and those tried least often first. It uses the App's own
 key and needs no further permission.
 
+**Known gap:** a pull request that is moved to another base branch without a push is not reviewed
+again by itself. Someone has to push or start the review.
+
 Tested only with generated events and a simulated GitHub. The development App receives no webhooks,
 so nothing starts by itself there.
 
@@ -117,7 +120,7 @@ involved anywhere (O3 is still pending).
 | Scanners | `prism/review/scanners.py`, `scanners-image/` | Working: one container per review, isolation flags below. A recorded-run replayer for the public demo. |
 | Output validation | `prism/review/scanners.py` | Working: Pydantic schemas per tool, size and count caps, path containment, redaction check |
 | Evidence check | `prism/review/evidence.py` | Working: file exists at head, range valid, scanner's quoted line matches. Secret lines are redacted in evidence. Invisible and text-reordering characters are spelled out, for example `<U+202E>`. |
-| Deduplication | `prism/review/dedupe.py` | Working: same problem family, same file, within 3 lines. Results PRISM has no category for merge only with the same rule, or with a rule about the same module (the import and its calls, for XML, FTP and Telnet). Failed-evidence results are never merged into valid ones. |
+| Deduplication | `prism/review/dedupe.py` | Working: same problem family, same file, within 3 lines. Results PRISM has no category for merge only with the same rule, or with a rule about the same module (the import and its calls, for XML, FTP and Telnet). A note about an import (B403 to B409) becomes a source of the finding whose line uses that import, at any distance in the same file, if both are new or both are old. Without such a finding it stays listed. Failed-evidence results are never merged into valid ones. |
 | Verdicts | `prism/review/verdicts.py` | Working: D3 rules with a rule trace |
 | Reports | `prism/review/report.py` | Working: JSON and Markdown. Markdown escapes repository text into code spans and fences longer than any backtick run. |
 | Queue and worker | `prism/worker/main.py` | Working: Postgres queue, `FOR UPDATE SKIP LOCKED`, leases renewed per stage, 2 attempts, then FAILED |

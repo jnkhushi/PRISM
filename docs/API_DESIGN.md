@@ -34,7 +34,7 @@ REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/ap
 |---|---|---|
 | GET | `/api/auth/github/login` | Starts GitHub user authorization; sets pre-login `state` cookie; 302 to GitHub |
 | GET | `/api/auth/github/callback?code&state` | Validates `state`, exchanges code, upserts user, creates session, 302 to the UI (fixed URL from settings, never from the request) |
-| POST | `/api/auth/logout` | Revokes session |
+| POST | `/api/auth/logout` | Revokes session. The last one also ends the GitHub token |
 | GET | `/api/me` | `{ user, csrf_token }` |
 
 ### 2.2 Repositories & PRs
