@@ -2,6 +2,22 @@
 
 Facts only: what was done, the evidence, what blocks progress and what is next. Newest first.
 
+## 2027-01-01: import and call grouping fixed
+
+**Result:** engine 0.6.0 had begun to list an XML, FTP or Telnet import separately from a call of the
+same module within three lines. They are one finding again, as in 0.5.0. Different modules that
+share a CWE stay separate.
+
+**What was tested:** commit `da49b84` plus three changes that were not committed at the time:
+`src/prism/review/dedupe.py`, `tests/test_review_accuracy.py` and `docs/CURRENT_STATUS.md`. The
+result is not for `da49b84` alone.
+
+**Evidence:** whole suite on Windows: 1,008 passed, 0 failed, 436 skipped (416 need PostgreSQL, 19 the
+scanner container, 1 Linux). Type and style checks passed. Of the 30 new test cases, 9 fail on
+`da49b84` and all pass with the fix.
+
+**Not done:** the real scanners and the PostgreSQL tests were not run.
+
 ## 2027-01-01: review engine 0.6.0
 
 **Result:** five ways a review could mislead its reader were found by reading the engine against

@@ -14,7 +14,7 @@ import pytest
 from test_review_engine import FakeRunner, _bandit, _snapshot, _source, all_ok, bandit_issue
 
 from prism.review import report
-from prism.review.models import Finding, ReviewResult, VerificationStatus
+from prism.review.models import Finding, ReviewResult, Severity, VerificationStatus
 from prism.review.pipeline import run_review
 from prism.review.scanners import write_workspace
 from prism.review.source import Snapshot, normalise_text
@@ -118,6 +118,88 @@ def test_problems_that_share_a_cwe_are_not_merged(
         files, _issue(one[0], 1, "first()", one[1]), _issue(other[0], 2, "second()", other[1])
     )
     assert {f.sources for f in result.findings} == {(f"bandit:{one[0]}",), (f"bandit:{other[0]}",)}
+
+
+# Bandit reports the import of each of these modules, and then the call, under two rules.
+IMPORT_AND_CALL = [
+    pytest.param("B401", "B312", 319, id="telnetlib"),
+    pytest.param("B402", "B321", 319, id="ftplib"),
+    pytest.param("B405", "B313", 20, id="xml.etree.cElementTree"),
+    pytest.param("B405", "B314", 20, id="xml.etree.ElementTree"),
+    pytest.param("B406", "B315", 20, id="xml.sax.expatreader"),
+    pytest.param("B406", "B317", 20, id="xml.sax"),
+    pytest.param("B407", "B316", 20, id="xml.dom.expatbuilder"),
+    pytest.param("B408", "B318", 20, id="xml.dom.minidom"),
+    pytest.param("B409", "B319", 20, id="xml.dom.pulldom"),
+]
+
+
+@pytest.mark.parametrize(("import_rule", "call_rule", "cwe"), IMPORT_AND_CALL)
+def test_an_import_joins_the_call_it_is_for(import_rule: str, call_rule: str, cwe: int) -> None:
+    files = {"app.py": "import module\n\nmodule.call()"}
+    result = _review(
+        files,
+        _issue(import_rule, 1, "import module", cwe, "LOW"),
+        _issue(call_rule, 3, "module.call()", cwe, "MEDIUM"),
+    )
+    (finding,) = result.findings
+    assert set(finding.sources) == {f"bandit:{import_rule}", f"bandit:{call_rule}"}
+    assert (finding.start_line, finding.end_line) == (1, 3)
+    assert finding.severity is Severity.MEDIUM  # the higher of the two
+
+
+@pytest.mark.parametrize(("import_rule", "call_rule", "cwe"), IMPORT_AND_CALL)
+def test_an_import_far_from_its_call_stays_separate(
+    import_rule: str, call_rule: str, cwe: int
+) -> None:
+    files = {"app.py": "import module\n\n\n\nmodule.call()"}
+    result = _review(
+        files,
+        _issue(import_rule, 1, "import module", cwe, "LOW"),
+        _issue(call_rule, 5, "module.call()", cwe, "MEDIUM"),
+    )
+    assert len(result.findings) == 2
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "cwe"),
+    [
+        pytest.param("B401", "B321", 319, id="telnet-import-and-ftp-call"),
+        pytest.param("B402", "B312", 319, id="ftp-import-and-telnet-call"),
+        pytest.param("B401", "B402", 319, id="telnet-import-and-ftp-import"),
+        pytest.param("B312", "B321", 319, id="telnet-call-and-ftp-call"),
+        pytest.param("B402", "B508", 319, id="ftp-import-and-snmp-version"),
+        pytest.param("B405", "B318", 20, id="etree-import-and-minidom-call"),
+        pytest.param("B408", "B314", 20, id="minidom-import-and-etree-call"),
+        pytest.param("B405", "B408", 20, id="etree-import-and-minidom-import"),
+        pytest.param("B411", "B314", 20, id="xmlrpc-import-and-etree-call"),
+    ],
+)
+def test_another_modules_import_or_call_stays_separate(one: str, other: str, cwe: int) -> None:
+    """They share a CWE and are one line apart, but are about different modules."""
+    files = {"app.py": "first()\nsecond()"}
+    result = _review(files, _issue(one, 1, "first()", cwe), _issue(other, 2, "second()", cwe))
+    assert {f.sources for f in result.findings} == {(f"bandit:{one}",), (f"bandit:{other}",)}
+
+
+@pytest.mark.parametrize(
+    ("import_rule", "call_rule", "cwe"),
+    [
+        pytest.param("B403", "B301", 502, id="pickle"),
+        pytest.param("B404", "B602", 78, id="subprocess"),
+        pytest.param("B413", "B304", 327, id="pycrypto"),
+    ],
+)
+def test_imports_that_share_a_problem_family_still_join(
+    import_rule: str, call_rule: str, cwe: int
+) -> None:
+    files = {"app.py": "import module\n\nmodule.call()"}
+    result = _review(
+        files,
+        _issue(import_rule, 1, "import module", cwe, "LOW"),
+        _issue(call_rule, 3, "module.call()", cwe, "HIGH"),
+    )
+    assert len(result.findings) == 1
 
 
 def test_same_request_from_two_scanners_is_one_finding() -> None:

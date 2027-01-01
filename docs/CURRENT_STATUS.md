@@ -117,7 +117,7 @@ involved anywhere (O3 is still pending).
 | Scanners | `prism/review/scanners.py`, `scanners-image/` | Working: one container per review, isolation flags below. A recorded-run replayer for the public demo. |
 | Output validation | `prism/review/scanners.py` | Working: Pydantic schemas per tool, size and count caps, path containment, redaction check |
 | Evidence check | `prism/review/evidence.py` | Working: file exists at head, range valid, scanner's quoted line matches. Secret lines are redacted in evidence. Invisible and text-reordering characters are spelled out, for example `<U+202E>`. |
-| Deduplication | `prism/review/dedupe.py` | Working: same problem family, same file, within 3 lines. Results PRISM has no category for merge only with the same rule. Failed-evidence results are never merged into valid ones. |
+| Deduplication | `prism/review/dedupe.py` | Working: same problem family, same file, within 3 lines. Results PRISM has no category for merge only with the same rule, or with a rule about the same module (the import and its calls, for XML, FTP and Telnet). Failed-evidence results are never merged into valid ones. |
 | Verdicts | `prism/review/verdicts.py` | Working: D3 rules with a rule trace |
 | Reports | `prism/review/report.py` | Working: JSON and Markdown. Markdown escapes repository text into code spans and fences longer than any backtick run. |
 | Queue and worker | `prism/worker/main.py` | Working: Postgres queue, `FOR UPDATE SKIP LOCKED`, leases renewed per stage, 2 attempts, then FAILED |

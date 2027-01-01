@@ -43,6 +43,14 @@ RULE_FAMILY = {
     "bandit:B504": "tls-version",
     "bandit:B506": "deserialization",
     "bandit:B609": "command-injection",
+    # PRISM has no category for these. Each import belongs with the calls of its own module only.
+    **dict.fromkeys(("bandit:B401", "bandit:B312"), "telnetlib"),
+    **dict.fromkeys(("bandit:B402", "bandit:B321"), "ftplib"),
+    **dict.fromkeys(("bandit:B405", "bandit:B313", "bandit:B314"), "xml.etree"),
+    **dict.fromkeys(("bandit:B406", "bandit:B315", "bandit:B317"), "xml.sax"),
+    **dict.fromkeys(("bandit:B407", "bandit:B316"), "xml.dom.expatbuilder"),
+    **dict.fromkeys(("bandit:B408", "bandit:B318"), "xml.dom.minidom"),
+    **dict.fromkeys(("bandit:B409", "bandit:B319"), "xml.dom.pulldom"),
 }
 
 
