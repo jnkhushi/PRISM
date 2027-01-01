@@ -1,8 +1,56 @@
 # Current status
 
-Updated 2026-12-28. This page records what is built, what is partial, and where the code
+Updated 2027-01-01. This page records what is built, what is partial, and where the code
 deliberately differs from the approved design documents. The design documents themselves
 stay as approved on 2026-12-07.
+
+## Towards the first customer (2026-12-29)
+
+| Area | Built | Not proven |
+|---|---|---|
+| Automatic reviews | A switch on each repository's page, and a list of changes that were not reviewed | Real GitHub |
+| Plans | Solo, for one developer, next to Team and Growth. No prices are set | Whether anyone wants to pay |
+| Payments | Refunds and disputes are shown; test and live subscriptions are kept apart; `prism-billing-check` compares prices, products and the webhook with the provider | Any real call to Dodo |
+| Live payments | Refused until they are approved and the terms, privacy and refund pages and a support address are set | – |
+| Production containers | Base images pinned by digest | These exact images have not been built or started |
+
+**PRISM is not in production.** There is no server, domain, production GitHub App, payment account or
+customer.
+
+## Automatic reviews (2026-12-28)
+
+An owner or admin can switch them on for one repository. A `pull_request`
+webhook leaves a note; the worker asks GitHub about the pull request about two minutes after the
+last push and queues a review of that commit, within the same limits as a manual one. A newer push
+replaces an automatic review that has not begun, unless a limit refuses the newer one. A commit
+whose review a person cancelled is not reviewed automatically again; a newer commit is.
+
+When a pull request is closed or becomes a draft, the worker asks GitHub, cancels its automatic
+review if that has not begun, and gives it back to the plan. A review that a person started stays.
+A renamed repository is still read: PRISM follows GitHub's redirect, on GitHub's own address only,
+and compares the repository's ID.
+
+While GitHub gives no answer about a pull request, the worker keeps asking. The tries start one
+minute apart and back off to 15 minutes, and it gives up after three days. This delays other
+customers only when three in a row get no answer, which counts as GitHub being away.
+
+A GitHub App key that is missing, unreadable or refused is treated the same way, also for reviews
+that are already queued: they wait up to three days and go on by themselves once the key works. A
+queued review that has waited more than six hours still fails if GitHub then has another problem.
+
+`/api/health/github` and `prism-admin check` show whether GitHub accepts the App's key: `healthy`,
+`degraded` or `unknown`. The worker keeps this in one database row; customers do not see it.
+
+GitHub does not repeat a webhook that failed. While at least one repository has automatic reviews
+on, the worker asks GitHub every hour for failed `pull_request` webhooks of the last three days and
+has them sent again, at most 50 an hour and those tried least often first. It uses the App's own
+key and needs no further permission.
+
+**Known gap:** a pull request that is moved to another base branch without a push is not reviewed
+again by itself. Someone has to push or start the review.
+
+Tested only with generated events and a simulated GitHub. The development App receives no webhooks,
+so nothing starts by itself there.
 
 ## Milestone: teams, plans, webhooks and measurement (2026-12-15)
 
@@ -12,7 +60,7 @@ The right-hand column says what has not been proven.
 |---|---|---|
 | Teams | Owner, admin and member roles; removal; activity history | – |
 | GitHub webhooks | Signed; repeats and late ones are harmless; an hourly check as backup | Real GitHub |
-| Plans and billing | Monthly limits, invoices by hand, online payments through Dodo Payments in test mode | Any real call to Dodo |
+| Plans and billing | Monthly limits, invoices by hand, online payments through Dodo Payments | Any real call to Dodo |
 | Screens | First steps, Team, Plan and billing, account security, Help | Real customers |
 | Scanner rules | 8 new PRISM rules, 5 of them follow request data inside a function | Real pull requests |
 | Evaluation | 73 labelled examples and recorded runs: [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md) | Real repositories |
@@ -23,8 +71,15 @@ The right-hand column says what has not been proven.
 
 Work log with evidence: [EXECUTION_LOG.md](EXECUTION_LOG.md). On 2026-12-27 a
 development GitHub App was registered and installed on the maintainer's account, and one check read a
-small pull request in a private test repository. That check was run by hand, not by CI. **User
-sign-in, webhooks and complete reviews are unproven on real GitHub, and there is no production App.**
+small pull request in a private test repository. That check was run by hand, not by CI. On
+2026-12-31 two parts of the validation against real GitHub passed, also by hand: steps 1–4 (App
+configuration, authentication, installation token, reading a pull request's files), and step 5a, the
+sign-in check of `prism-github-check`. Both are **REAL VERIFIED**; step 5a passed 17 checks with no
+warning or failure. On 2027-01-01 step 5b, signing in and out on PRISM's own page with a separate
+database, was **REAL VERIFIED** too. **Steps 6–12 (webhooks, automatic and stored reviews, retries and
+the rest) are unverified, so the GitHub integration as a whole is not verified. There is no production
+App.** Evidence and limits:
+[GITHUB_VALIDATION.md](GITHUB_VALIDATION.md).
 
 | Area | Built | Proven by |
 |---|---|---|
@@ -64,8 +119,8 @@ involved anywhere (O3 is still pending).
 | Manifest | `prism/review/manifest.py` | Working: unified diffs, added-line numbers, size limits (50 files / 3,000 changed lines), exclusions |
 | Scanners | `prism/review/scanners.py`, `scanners-image/` | Working: one container per review, isolation flags below. A recorded-run replayer for the public demo. |
 | Output validation | `prism/review/scanners.py` | Working: Pydantic schemas per tool, size and count caps, path containment, redaction check |
-| Evidence check | `prism/review/evidence.py` | Working: file exists at head, range valid, scanner's quoted line matches. Secret lines are redacted in evidence. |
-| Deduplication | `prism/review/dedupe.py` | Working: same CWE family, same file, within 3 lines. Failed-evidence results are never merged into valid ones. |
+| Evidence check | `prism/review/evidence.py` | Working: file exists at head, range valid, scanner's quoted line matches. Secret lines are redacted in evidence. Invisible and text-reordering characters are spelled out, for example `<U+202E>`. |
+| Deduplication | `prism/review/dedupe.py` | Working: same problem family, same file, within 3 lines. Results PRISM has no category for merge only with the same rule, or with a rule about the same module (the import and its calls, for XML, FTP and Telnet). A note about an import (B403 to B409) becomes a source of the finding whose line uses that import, at any distance in the same file, if both are new or both are old. Without such a finding it stays listed. Failed-evidence results are never merged into valid ones. |
 | Verdicts | `prism/review/verdicts.py` | Working: D3 rules with a rule trace |
 | Reports | `prism/review/report.py` | Working: JSON and Markdown. Markdown escapes repository text into code spans and fences longer than any backtick run. |
 | Queue and worker | `prism/worker/main.py` | Working: Postgres queue, `FOR UPDATE SKIP LOCKED`, leases renewed per stage, 2 attempts, then FAILED |
@@ -131,9 +186,10 @@ Measured results on synthetic examples, with their limits, are in
 
 ## Still blocked or not built
 
-- **Proof against real GitHub.** The development App's read-only connection was checked once. Sign-in, a
-  complete stored review and webhooks are unproven, and no production App exists
-  ([GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
+- **Proof against real GitHub.** The development App's read-only connection (steps 1–4) and
+  sign-in, also on PRISM's own page (step 5), are verified. Webhooks, automatic reviews and a complete
+  stored review (steps 6–12) are not, and no production App exists
+  ([GITHUB_VALIDATION.md](GITHUB_VALIDATION.md), [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md)).
 - **O3** (sending code to an LLM provider). It blocks Phases 4–6 agents.
 - **Self-hosted deployment** (no VM yet). The containers and runbook are ready and were rehearsed locally.
 - OSV-Scanner, base-commit scanning, full DiffMap and AST context, triage, a connected AI verifier and evaluation on real pull requests.

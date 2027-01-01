@@ -9,6 +9,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -142,7 +143,7 @@ def test_app_alone_passes_and_says_what_was_not_checked(run: Run, gh: FakeGitHub
     assert "App permissions: contents, metadata and pull_requests, all read-only" in output
     assert "Installation on acme: selected repositories, read-only" in output
     assert "Not checked: reading a repository (--repo), signing a person in (--sign-in)" in output
-    assert gh.api_paths() == ["/app", "/app/installations"]
+    assert gh.api_paths() == ["/app", "/app/hook/config", "/app/installations"]
     token = gh.requests[0].headers["Authorization"].removeprefix("Bearer ")
     claims = jwt.decode(token, KEY.public_key(), algorithms=["RS256"])
     assert claims["iss"] == CLIENT_ID
@@ -284,9 +285,9 @@ def test_installation_problems_are_described(run: Run, gh: FakeGitHub) -> None:
 
 
 def test_webhook_events(run: Run, gh: FakeGitHub) -> None:
-    gh.app["events"] = ["repository", "public"]
-    assert "[PASS] Webhook events: repository and public" in run()[1]
-    gh.app["events"] = ["repository", "issues"]
+    gh.app["events"] = ["repository", "public", "pull_request"]
+    assert "[PASS] Webhook events: pull_request, public and repository" in run()[1]
+    gh.app["events"] = ["repository", "issues", "pull_request"]
     output = run()[1]
     assert "not subscribed to: public" in output
     assert "does not use: issues" in output
@@ -693,3 +694,85 @@ def test_wrong_arguments_end_with_code_2(run: Run, gh: FakeGitHub, argv: list[st
         check.main(argv, transport=httpx.MockTransport(gh.handler))
     assert info.value.code == 2
     assert gh.requests == []
+
+
+# --- Webhook settings ----------------------------------------------------------------------------
+
+WEBHOOK = {
+    "url": "https://private-server.example/api/webhooks/github",
+    "content_type": "json",
+    "insecure_ssl": "0",
+    "secret": "********",
+}
+
+
+def attempt(number: int, guid: str, status: int, event: str = "pull_request") -> dict[str, Any]:
+    now = datetime.now(UTC).isoformat()
+    return {
+        "id": number,
+        "guid": guid,
+        "delivered_at": now,
+        "status_code": status,
+        "event": event,
+        "action": "opened",
+        "repository_id": 1001,
+    }
+
+
+def test_a_webhook_that_works(run: Run, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PRISM_GITHUB_WEBHOOK_SECRET", "w" * 40)
+    gh.webhook_config = WEBHOOK
+    # Newest first: the second one was refused at first and accepted when it was sent again.
+    gh.webhook_attempts = [
+        attempt(3, "b", 204),
+        attempt(2, "b", 502),
+        attempt(1, "a", 204, "installation"),
+    ]
+    code, output = run()
+    assert code == 0
+    assert "Webhook: https, JSON and signed with a secret" in results(output, "PASS")
+    assert "Webhook deliveries: 2 accepted, 1 of them about pull requests" in results(
+        output, "PASS"
+    )
+    assert not [line for line in results(output, "WARN") if line.startswith("Webhook")]
+    assert "private-server" not in output and "w" * 40 not in output
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"content_type": "form"}, "content type must be application/json"),
+        ({"secret": None}, "has no secret"),
+        ({"insecure_ssl": "1"}, "certificate checks are off"),
+        ({"insecure_ssl": 1}, "certificate checks are off"),
+        ({"url": "http://private-server.example/api/webhooks/github"}, "must start with https"),
+        ({"url": "https://private-server.example/webhook"}, "end with /api/webhooks/github"),
+    ],
+)
+def test_wrong_webhook_settings_are_named(
+    run: Run, gh: FakeGitHub, change: dict[str, Any], problem: str
+) -> None:
+    gh.webhook_config = WEBHOOK | change
+    code, output = run()
+    assert code == 1
+    (line,) = results(output, "FAIL")
+    assert problem in line and "private-server" not in output
+
+
+def test_deliveries_that_were_refused_are_counted(run: Run, gh: FakeGitHub) -> None:
+    gh.webhook_config = WEBHOOK
+    gh.webhook_attempts = [attempt(3, "c", 401), attempt(2, "b", 401), attempt(1, "a", 0)]
+    code, output = run()
+    assert code == 0
+    warnings = results(output, "WARN")
+    assert "Webhook deliveries: 3 not accepted (1 with HTTP 0, 2 with HTTP 401)" in warnings
+    assert "Webhook: PRISM_GITHUB_WEBHOOK_SECRET is not set here" in warnings
+
+
+def test_events_without_an_address_and_unreadable_settings(run: Run, gh: FakeGitHub) -> None:
+    gh.app["events"] = ["repository", "public", "pull_request"]
+    assert "Webhook: no address is set, so GitHub sends nothing" in results(run()[1], "WARN")
+    gh.overrides["/app/hook/config"] = httpx.Response(403)
+    code, output = run()
+    assert code == 0
+    assert any("could not be read" in line for line in results(output, "WARN"))

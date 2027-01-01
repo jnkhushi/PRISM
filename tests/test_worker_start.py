@@ -12,14 +12,21 @@ from prism.worker import main as worker
 
 
 def _start(
-    monkeypatch: pytest.MonkeyPatch, settings: Settings, key_file: Path | None
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+    key_file: Path | None,
+    *,
+    key_is_bad: bool = False,
 ) -> tuple[int, bool]:
-    """The worker's exit code, and whether it got as far as connecting to the database."""
-    connected = False
+    """The worker's exit code, and whether it got as far as looking for work."""
+    looked = False
 
     def connect(*_: object, **__: object) -> None:
-        nonlocal connected
-        connected = True
+        raise ConnectionError
+
+    def look(*_: object, **__: object) -> None:
+        nonlocal looked
+        looked = True
         raise ConnectionError
 
     changed = settings.model_copy(
@@ -27,11 +34,13 @@ def _start(
     )
     monkeypatch.setattr(worker, "get_settings", lambda: changed)
     monkeypatch.setattr(worker, "configure_logging", lambda *_: None)
-    monkeypatch.setattr(worker, "make_engine", connect)
+    # A note about an unusable key is tried, too, and its failure must not matter.
+    monkeypatch.setattr(worker, "make_engine", connect if key_is_bad else lambda *_, **__: None)
+    monkeypatch.setattr(worker, "Housekeeping", look)
     try:
-        return worker.main(["--once"]), connected
+        return worker.main(["--once"]), looked
     except ConnectionError:
-        return 0, connected
+        return 0, looked
 
 
 @pytest.mark.parametrize("content", [None, "not a key: MARKER_KEY_TEXT"])
@@ -46,7 +55,7 @@ def test_worker_stops_at_once_when_it_cannot_use_the_key(
     if content is not None:
         key_file.write_text(content, encoding="ascii")
     with caplog.at_level(logging.ERROR):
-        assert _start(monkeypatch, settings, key_file) == (1, False)
+        assert _start(monkeypatch, settings, key_file, key_is_bad=True) == (1, False)
     assert "private key" in caplog.text and "MARKER_KEY_TEXT" not in caplog.text
 
 

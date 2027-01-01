@@ -26,6 +26,7 @@ prism-admin = "prism.admin:main"
 prism-review-fixture = "prism.review.cli:main"
 prism-evaluate = "prism.evaluation.run:main"
 prism-github-check = "prism.github.check:main"
+prism-billing-check = "prism.billing.check:main"
 
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]
@@ -63,6 +64,9 @@ select = ["E", "F", "I", "B", "UP", "S"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests that talk to the real GitHub run only when asked for by name: see tests/test_real_github.py.
+addopts = ["-m", "not real_github", "--strict-markers"]
+markers = ["real_github: uses a real GitHub App and repository, never the simulation"]
 
 [tool.mypy]
 # Lenient to start (TECH_STACK_DECISIONS D-17); tighten as the codebase grows.

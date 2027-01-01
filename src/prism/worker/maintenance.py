@@ -14,6 +14,7 @@ import stat
 import threading
 import time
 import traceback
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -22,11 +23,11 @@ from time import monotonic
 from typing import NamedTuple
 
 import httpx
-from pydantic import SecretStr
 from sqlalchemy import Delete, delete, func, or_, select
 from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from prism.automatic import PULL_ACTIONS, switched_on
 from prism.billing.service import provider_from_settings, reconcile
 from prism.core.config import Settings
 from prism.db.models import (
@@ -35,15 +36,18 @@ from prism.db.models import (
     AuditLogEntry,
     Installation,
     OAuthLoginState,
+    PullUpdate,
     RepoAccess,
+    Repository,
     UsageRecord,
     UserSession,
     WebhookDelivery,
     WorkerHeartbeat,
     Workspace,
 )
-from prism.github.app_auth import GitHubAppAuthError, GitHubAppCredentials, create_app_jwt
+from prism.github.app_auth import GitHubAppAuthError
 from prism.github.rest import GitHubApiError, GitHubRestClient
+from prism.worker.sign_in import SIGN_IN_INTERVAL, SignInCheck, as_app
 from prism.workspaces import mark_removed, mark_suspended
 
 log = logging.getLogger("prism.worker.maintenance")
@@ -53,6 +57,7 @@ AUDIT_LOG_RETENTION = timedelta(days=365)
 STALE_ACCESS = timedelta(days=30)
 AFTER_UNINSTALL = timedelta(days=30)
 USAGE_RETENTION = timedelta(days=400)
+PULL_UPDATE_RETENTION = timedelta(days=30)
 WEBHOOK_RETENTION = timedelta(days=30)  # longer than anyone retries a delivery
 
 MAINTENANCE_INTERVAL = timedelta(hours=1)
@@ -63,6 +68,11 @@ SOURCE_INTERVAL = timedelta(minutes=5)
 # worse than keeping it for a while: scanners find nothing in an empty folder.
 # ``Settings`` requires the same distance between a scan's time limit and a job's lease.
 SOURCE_MARGIN_SECONDS = 120
+# GitHub keeps failed webhooks for three days. At most 30 requests to list them (3000 attempts) and
+# 50 to repeat some, in one hour.
+MISSED_EVENTS_WINDOW = timedelta(days=3)
+MISSED_EVENTS_PAGES = 30
+MISSED_EVENTS_REPEATED = 50
 # After this many installations in a row without an answer, GitHub itself is the problem.
 MAX_FAILURES_IN_A_ROW = 3
 
@@ -81,6 +91,7 @@ def _expired(now: datetime) -> dict[str, Delete]:
         "reviews": delete(Audit).where(Audit.id.in_(expired_reviews)),
         "sample_reviews": delete(Audit).where(
             Audit.source == "FIXTURE",
+            Audit.status.in_(AUDIT_TERMINAL),  # a worker may be writing to the others
             or_(Audit.requested_by.is_(None), Audit.created_at < now - FIXTURE_RETENTION),
         ),
         "sessions": delete(UserSession).where(
@@ -98,6 +109,9 @@ def _expired(now: datetime) -> dict[str, Delete]:
         "usage": delete(UsageRecord).where(UsageRecord.at < now - USAGE_RETENTION),
         "webhook_deliveries": delete(WebhookDelivery).where(
             WebhookDelivery.received_at < now - WEBHOOK_RETENTION
+        ),
+        "pull_updates": delete(PullUpdate).where(
+            PullUpdate.updated_at < now - PULL_UPDATE_RETENTION
         ),
         "heartbeats": delete(WorkerHeartbeat).where(
             WorkerHeartbeat.last_seen_at < now - timedelta(days=1)
@@ -211,13 +225,7 @@ def check_installations(
     """
     if not settings.github_app_ready:
         return 0
-    jwt = create_app_jwt(GitHubAppCredentials.from_settings(settings))
-    client = GitHubRestClient(
-        http,
-        api_url=settings.github_api_url,
-        api_version=settings.github_api_version,
-        token=SecretStr(jwt),
-    )
+    client = as_app(settings, http)
     changes = in_a_row = 0
     first: Exception | None = None
     known = db.scalars(
@@ -256,6 +264,77 @@ def _check_installation(db: Session, client: GitHubRestClient, github_id: int) -
     return suspended_at is not None and mark_suspended(db, github_id, now)
 
 
+# --- Missed pull request events ------------------------------------------------------------------
+
+
+def repeat_missed_events(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    http: httpx.Client,
+    stop: threading.Event | None = None,
+) -> int:
+    """Have GitHub send again the pull request events that never arrived. Returns how many.
+
+    GitHub does not do that by itself. Without it, a pull request that changed while the API was
+    down would get no automatic review. Asks GitHub nothing while no repository has them switched
+    on. An event that did arrive after all is recognised by its GUID and handled once.
+
+    When there are too many for one hour, those tried least often go first, so events that fail
+    every time cannot keep the others waiting.
+    """
+    if not settings.github_app_ready:
+        return 0
+    with factory() as session:
+        wanted = set(
+            session.scalars(
+                select(Repository.github_repo_id)
+                .join(Installation, Installation.id == Repository.installation_id)
+                .join(Workspace, Workspace.id == Installation.workspace_id)
+                .where(switched_on())
+            ).all()
+        )
+    if not wanted:
+        return 0
+    client = as_app(settings, http)
+    try:
+        attempts, complete = client.list_webhook_attempts(
+            utcnow() - MISSED_EVENTS_WINDOW, max_pages=MISSED_EVENTS_PAGES
+        )
+    except GitHubApiError as exc:
+        if exc.code == "not_found":  # the App has no webhook
+            return 0
+        raise
+    if not complete:
+        log.warning("too many webhooks to look through; older missed events are not repeated")
+    arrived = {a.guid for a in attempts if 200 <= a.status_code < 300}
+    missed = {
+        a.guid: a.id
+        for a in reversed(attempts)  # oldest event first, by its latest attempt
+        if a.guid not in arrived
+        and a.event == "pull_request"
+        and a.action in PULL_ACTIONS
+        and a.repository_id in wanted
+    }
+    tries = Counter(a.guid for a in attempts)
+    order = list(missed)
+    # GitHub does not count a try that it refused. A different start each hour lets others pass it.
+    start = int(utcnow().timestamp() // 3600) * MISSED_EVENTS_REPEATED
+    turn = {guid: (place - start) % len(order) for place, guid in enumerate(order)}
+    chosen = set(sorted(order, key=lambda g: (tries[g], turn[g]))[:MISSED_EVENTS_REPEATED])
+    repeated = 0
+    for attempt_id in [missed[guid] for guid in order if guid in chosen]:
+        if stop is not None and stop.is_set():
+            break
+        try:
+            client.redeliver_webhook(attempt_id)
+            repeated += 1
+        except GitHubApiError as exc:
+            if exc.code not in ("malformed", "not_found"):
+                raise
+            log.warning("a missed event could not be repeated: %s", exc)  # too old, for example
+    return repeated
+
+
 # --- One cycle, and when it runs ----------------------------------------------------------------
 
 
@@ -276,10 +355,25 @@ def run_maintenance(
             session.commit()
         counts[name] = count
 
+    github_away = False
+
     def installations() -> None:
-        with http_factory() as http, factory() as session:
-            changes = check_installations(session, settings, http, stop)
-            log.info("installations checked, %d change(s)", changes)
+        nonlocal github_away
+        try:
+            with http_factory() as http, factory() as session:
+                changes = check_installations(session, settings, http, stop)
+        except GitHubApiError as exc:
+            github_away = exc.code in ("unreachable", "rate_limited", "unauthorized")
+            raise
+        log.info("installations checked, %d change(s)", changes)
+
+    def missed_events() -> None:
+        if github_away:
+            return  # it would only wait, too; the events can still be repeated an hour later
+        with http_factory() as http:
+            repeated = repeat_missed_events(factory, settings, http, stop)
+            if repeated:
+                log.info("missed pull request events asked for again: %d", repeated)
 
     def billing() -> None:
         with http_factory() as http:
@@ -292,7 +386,11 @@ def run_maintenance(
         f"deleting old {name}": partial(purge, name, statement)
         for name, statement in _expired(now).items()
     }
-    steps |= {"installation check": installations, "subscription check": billing}
+    steps |= {
+        "installation check": installations,
+        "missed events": missed_events,
+        "subscription check": billing,
+    }
     failed = []
     for name, step in steps.items():
         if stop is not None and stop.is_set():
@@ -320,10 +418,17 @@ class Housekeeping:
         stop: threading.Event | None = None,
     ) -> None:
         self._factory, self._settings, self._stop = factory, settings, stop
-        # Both are due at once: this worker may replace one that was killed.
-        self._sources_due = self._cycle_due = monotonic()
+        self._sign_in = SignInCheck(factory, settings)
+        # All are due at once: this worker may replace one that was killed.
+        self._sign_in_due = self._sources_due = self._cycle_due = monotonic()
 
     def run_if_due(self) -> None:
+        if monotonic() >= self._sign_in_due:
+            try:
+                self._sign_in.run()
+            except Exception as exc:
+                _report("GitHub App sign-in check", exc)
+            self._sign_in_due = monotonic() + SIGN_IN_INTERVAL.total_seconds()
         if monotonic() >= self._sources_due:
             clean_sources(self._settings)
             self._sources_due = monotonic() + SOURCE_INTERVAL.total_seconds()

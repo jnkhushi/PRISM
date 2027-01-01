@@ -1,6 +1,6 @@
 # PRISM: security overview for customers
 
-Updated 2026-12-28. **Draft. Review it against the real deployment before sending it.** PRISM
+Updated 2026-12-29. **Draft. Review it against the real deployment before sending it.** PRISM
 holds no security certification and has had no outside security audit.
 
 ## What PRISM can access
@@ -57,5 +57,7 @@ no secrets.
 
 ## Who else handles the data
 
-GitHub (you already use it) and the hosting provider, **not chosen yet**. This list will be
+GitHub (you already use it), the hosting provider, **not chosen yet**, and Dodo Payments if you pay
+online: it receives your billing details, and PRISM never sees a card number. No code or finding goes
+to the payment provider. This list will be
 completed before any customer connects.

@@ -10,6 +10,7 @@ from prism.api.schemas import AuditOut
 from prism_ui import components as ui
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.settings import get_ui_settings
+from prism_ui.workspace_views import policy_links
 
 GITHUB_WEB = "https://github.com/"
 
@@ -119,4 +120,9 @@ def help_view(client: PrismApi) -> None:
         st.text(f"Support and security reports: {about.support_email}")
         st.caption("For a problem with a review, include its ID. Never send code or credentials.")
     if about is not None:
+        policy_links(
+            ("Terms", about.terms_url),
+            ("Privacy policy", about.privacy_url),
+            ("Refund policy", about.refund_url),
+        )
         st.caption(f"PRISM {about.version}")

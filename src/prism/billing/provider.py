@@ -41,7 +41,7 @@ class SubscriptionState:
 @dataclass(frozen=True)
 class Payment:
     reference: str
-    paid: bool
+    status: str  # one of INVOICE_STATUSES
     amount_minor: int
     currency: str
     at: datetime
@@ -52,9 +52,13 @@ class WebhookEvent:
     delivery_id: str
     kind: str
     subscription_id: str | None  # None: nothing PRISM needs to act on
+    # A refund or a dispute names only the payment; ``subscription_of`` finds the rest.
+    payment_id: str | None = None
 
 
 class BillingProvider(Protocol):
+    # Stored with every record. Test mode has a name of its own, so that nothing bought there can
+    # be mistaken for a real purchase.
     name: str
     test_mode: bool
 
@@ -75,6 +79,11 @@ class BillingProvider(Protocol):
 
     def fetch(self, subscription_id: str) -> SubscriptionState: ...
 
+    def running_since(self, since: datetime) -> list[str]:
+        """Subscriptions to PRISM's plans that were bought after ``since`` and have not ended."""
+
     def payments(self, subscription_id: str) -> list[Payment]: ...
+
+    def subscription_of(self, payment_id: str) -> str | None: ...
 
     def read_webhook(self, headers: Mapping[str, str], body: bytes) -> WebhookEvent: ...

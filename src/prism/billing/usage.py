@@ -16,6 +16,7 @@ import calendar
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -102,6 +103,38 @@ def entitlement(db: Session, workspace: Workspace, now: datetime) -> Entitlement
         window_end=end,
         payment_overdue=overdue,
     )
+
+
+class LimitReachedError(Exception):
+    """This workspace may not start another review now. ``allowed`` has the plan's numbers."""
+
+    def __init__(
+        self,
+        code: Literal["review-limit", "payment-overdue", "plan-limit"],
+        allowed: Entitlement | None = None,
+    ) -> None:
+        super().__init__(code)
+        self.code = code
+        self.allowed = allowed
+
+
+def take_review(db: Session, workspace: Workspace, now: datetime) -> None:
+    """Use one review of the daily safety limit and the plan, or raise ``LimitReachedError``.
+
+    The one rule for reviews started by a person and by an event. The caller holds the lock on
+    the workspace's row, so two at once cannot both take the last review.
+    """
+    today = now.astimezone(UTC).date()
+    if workspace.usage_day != today:
+        workspace.usage_day, workspace.usage_count = today, 0
+    if workspace.usage_count >= workspace.daily_review_limit:
+        raise LimitReachedError("review-limit")
+    allowed = entitlement(db, workspace, now)
+    if allowed.payment_overdue:
+        raise LimitReachedError("payment-overdue", allowed)
+    if allowed.remaining == 0:
+        raise LimitReachedError("plan-limit", allowed)
+    workspace.usage_count += 1
 
 
 def count_review(db: Session, workspace_id: uuid.UUID, audit_id: uuid.UUID, now: datetime) -> None:

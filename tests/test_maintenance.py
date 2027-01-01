@@ -10,7 +10,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import Any, cast
@@ -24,6 +24,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, sessionmaker
 
 from prism.core.config import Settings
+from prism.github.rest import GitHubApiError
 from prism.worker import main as worker
 from prism.worker import maintenance
 
@@ -36,6 +37,7 @@ KINDS = {
     "audit_log",
     "installations",
     "usage_records",
+    "pull_updates",
     "webhook_deliveries",
     "worker_heartbeats",
 }
@@ -82,6 +84,9 @@ class Rows:
                 return found
 
         return Result()
+
+    def get(self, _model: type, _id: int) -> None:
+        return None
 
     def add(self, row: Any) -> None:
         pass
@@ -276,6 +281,152 @@ def test_an_unreachable_database_is_asked_once(
     maintain(rows, here)
     assert rows.opened == 1 and rows.deleted == []
     assert any(r.levelno == logging.ERROR for r in caplog.records)
+
+
+# --- Missed pull request events ------------------------------------------------------------------
+
+
+def attempt(number: int, guid: str, status: int = 502, **other: Any) -> dict[str, Any]:
+    return {
+        "id": number,
+        "guid": guid,
+        "delivered_at": datetime.now(UTC).isoformat(),
+        "status_code": status,
+        "event": "pull_request",
+        "action": "synchronize",
+        "repository_id": 1001,
+        **other,
+    }
+
+
+def repeat(app: Settings, gh: FakeGitHub, *wanted: int) -> int:
+    with httpx.Client(transport=httpx.MockTransport(gh.handler)) as http:
+        return maintenance.repeat_missed_events(cast(Any, Rows(wanted)), app, http)
+
+
+def test_only_missed_events_that_matter_are_asked_for_again(app: Settings) -> None:
+    old = (datetime.now(UTC) - timedelta(days=4)).isoformat()
+    gh = FakeGitHub()
+    gh.webhook_attempts = [  # newest first, as GitHub lists them
+        attempt(12, "timed out", 0),
+        attempt(11, "failed twice"),
+        attempt(10, "arrived later", 204),
+        attempt(9, "failed twice"),
+        attempt(8, "arrived later"),
+        attempt(7, "arrived", 204),
+        attempt(6, "closed", action="closed"),
+        attempt(5, "another event", event="repository"),
+        attempt(4, "not wanted", repository_id=2002),
+        attempt(3, "no repository", repository_id=None),
+        attempt(2, "too old", delivered_at=old),
+    ]
+    assert repeat(app, gh, 1001) == 2
+    assert gh.redelivered == [11, 12]  # oldest event first, each once
+
+
+def test_github_is_not_asked_when_nobody_wants_automatic_reviews(
+    app: Settings, here: Settings
+) -> None:
+    gh = FakeGitHub()
+    gh.webhook_attempts = [attempt(1, "a")]
+    assert repeat(app, gh) == 0
+    assert repeat(here, gh, 1001) == 0  # no App
+    assert gh.requests == []
+
+
+def test_the_requests_for_missed_events_are_limited(
+    app: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    gh = FakeGitHub()
+    gh.webhook_attempts = [attempt(n, f"g{n}") for n in range(1000, 0, -1)]
+    monkeypatch.setattr(maintenance, "MISSED_EVENTS_PAGES", 3)
+    assert repeat(app, gh, 1001) == maintenance.MISSED_EVENTS_REPEATED
+    assert len(gh.requests) == 3 + maintenance.MISSED_EVENTS_REPEATED
+    assert "older missed events are not repeated" in caplog.text
+
+
+class Hours:
+    """Hourly rounds. GitHub lists each new try, unless it refused to make one."""
+
+    def __init__(self, app: Settings, monkeypatch: pytest.MonkeyPatch, missed: int) -> None:
+        self.app, self.gh, self.now = app, FakeGitHub(), datetime.now(UTC)
+        self.gh.webhook_attempts = [attempt(n, f"g{n}") for n in range(missed, 0, -1)]
+        self.fails: Callable[[int], bool] = lambda number: True
+        self.refused: set[int] = set()
+        self._id = missed
+        monkeypatch.setattr(maintenance, "utcnow", lambda: self.now)
+
+    def run(self) -> set[int]:
+        """Which events, by number, were asked for in this hour."""
+        self.gh.redelivered.clear()
+        self.gh.requests.clear()
+        guids = {a["id"]: a["guid"] for a in self.gh.webhook_attempts}
+        for number in self.refused:
+            self.gh.overrides[f"/app/hook/deliveries/{number}/attempts"] = httpx.Response(404)
+        repeat(self.app, self.gh, 1001)
+        posts = [r for r in self.gh.requests if r.method == "POST"]
+        assert len(posts) <= maintenance.MISSED_EVENTS_REPEATED
+        self.now += timedelta(hours=1)
+        for old in self.gh.redelivered:
+            self._id += 1
+            status = 502 if self.fails(int(guids[old][1:])) else 204
+            new = attempt(self._id, guids[old], status, delivered_at=self.now.isoformat())
+            self.gh.webhook_attempts.insert(0, new)
+        return {int(guids[int(r.url.path.split("/")[-2])][1:]) for r in posts}
+
+
+def test_events_that_always_fail_do_not_keep_others_waiting(
+    app: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hours = Hours(app, monkeypatch, 120)
+    assert hours.run() | hours.run() | hours.run() == set(range(1, 121))
+    # One that is missed now goes before all that were repeated already.
+    hours.gh.webhook_attempts.insert(0, attempt(9999, "g500", delivered_at=hours.now.isoformat()))
+    assert 500 in hours.run()
+
+
+def test_events_that_arrive_leave_the_queue(app: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    hours = Hours(app, monkeypatch, 120)
+    hours.fails = lambda number: number <= 60  # the older half never arrives
+    asked = [hours.run() for _ in range(6)]
+    assert set().union(*asked) == set(range(1, 121))
+    assert sorted(n for hour in asked for n in hour if n > 60) == list(range(61, 121))  # once each
+    # What always fails is still tried, and all of it equally often.
+    often = [sum(n in hour for hour in asked) for n in range(1, 61)]
+    assert max(often) - min(often) <= 1
+
+
+def test_events_github_refuses_to_repeat_do_not_keep_others_waiting(
+    app: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub lists no try for these, so they look as if they had never had a turn."""
+    hours = Hours(app, monkeypatch, 120)
+    hours.refused = set(range(1, 61))
+    asked = [hours.run() for _ in range(3)]
+    assert set().union(*asked) >= set(range(61, 121))
+
+
+def test_an_app_without_webhooks_missed_nothing(app: Settings) -> None:
+    gh = FakeGitHub()
+    gh.overrides["/app/hook/deliveries"] = httpx.Response(404)
+    assert repeat(app, gh, 1001) == 0
+
+
+def test_an_event_github_no_longer_has_does_not_stop_the_others(app: Settings) -> None:
+    gh = FakeGitHub()
+    gh.webhook_attempts = [attempt(2, "b"), attempt(1, "a")]
+    gh.overrides["/app/hook/deliveries/1/attempts"] = httpx.Response(404)
+    assert repeat(app, gh, 1001) == 1
+    assert gh.redelivered == [2]
+
+
+def test_a_rate_limit_ends_the_repeating(app: Settings) -> None:
+    gh = FakeGitHub()
+    gh.webhook_attempts = [attempt(2, "b"), attempt(1, "a")]
+    gh.overrides["/app/hook/deliveries/1/attempts"] = httpx.Response(429)
+    with pytest.raises(GitHubApiError):
+        repeat(app, gh, 1001)
+    assert gh.redelivered == []
 
 
 # --- Installations --------------------------------------------------------------------------------

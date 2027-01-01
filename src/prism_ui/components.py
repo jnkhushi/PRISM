@@ -467,8 +467,6 @@ SHOWCASE: tuple[tuple[str, str, str, str], ...] = (
     ("Shell command built from runtime input", "refunds/service.py:23", "HIGH", REVIEW),
     ("Weak cryptographic hash", "refunds/service.py:27", "HIGH", REVIEW),
     ("Unsafe deserialisation", "refunds/db.py:8", "MEDIUM", "UNCERTAIN"),
-    ("Import of the subprocess module", "refunds/service.py:4", "LOW", "UNCERTAIN"),
-    ("Import of the pickle module", "refunds/db.py:3", "LOW", "UNCERTAIN"),
 )
 SHOWCASE_OPEN = 1  # the row whose evidence is shown
 SHOWCASE_CODE: tuple[tuple[int, str, bool], ...] = (

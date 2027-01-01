@@ -19,6 +19,7 @@ Working documents (not part of the approved set):
 
 - [EXECUTION_LOG.md](EXECUTION_LOG.md): the milestone of 2026-12-14, with test evidence and blockers at that time
 - [GITHUB_APP_SETUP.md](GITHUB_APP_SETUP.md): registering the GitHub App and proving the connection with `prism-github-check`
+- [GITHUB_VALIDATION.md](GITHUB_VALIDATION.md): the settings and the twelve tests of the first run against real GitHub, with the state of each
 - [CUSTOMER_ONBOARDING.md](CUSTOMER_ONBOARDING.md): getting started, for customers
 - [EVALUATION_RESULTS.md](EVALUATION_RESULTS.md): what PRISM finds and misses, measured
 - [BILLING.md](BILLING.md): plans, limits, the payment provider and the test-mode checklist

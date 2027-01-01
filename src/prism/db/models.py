@@ -179,6 +179,11 @@ class Repository(Base):
         ForeignKey("users.id", ondelete="SET NULL")
     )
     llm_provider_acknowledged: Mapped[str | None] = mapped_column(Text)
+    # Which customer switched automatic reviews on. It counts only while the repository belongs to
+    # that customer: a transferred repository must not start using the next owner's plan.
+    auto_review_workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = _created_at()
 
     installation: Mapped[Installation] = relationship(back_populates="repositories")
@@ -342,6 +347,11 @@ class Audit(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED")
     current_stage: Mapped[str | None] = mapped_column(String(24))
     is_partial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Started by a pull request event, not by a person. ``requested_by`` alone cannot say this: it
+    # is also empty after someone deletes their account.
+    automatic: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     failure_reason: Mapped[str | None] = mapped_column(Text)
     scanner_mode: Mapped[str | None] = mapped_column(String(16))
     toolchain: Mapped[dict[str, Any]] = mapped_column(
@@ -373,6 +383,42 @@ class Job(Base):
     lease_owner: Mapped[str | None] = mapped_column(String(64))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
+
+
+class PullUpdate(Base):
+    """A pull request that changed, for the worker to look at. One row per pull request.
+
+    ``due_at`` is set while it waits and empty once it was handled; ``outcome`` then says what
+    happened. While it waits, ``outcome`` is empty or says why GitHub has to be asked again:
+    "rate-limited" or "unreachable". The event is not kept.
+    """
+
+    __tablename__ = "pull_updates"
+    __table_args__ = (
+        Index("ix_pull_updates_due_at", "due_at", postgresql_where=text("due_at IS NOT NULL")),
+    )
+
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), primary_key=True
+    )
+    pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # The first event of this wait, so that steady pushes cannot put a review off forever. Once the
+    # worker looked, the time of its first look, from which giving up is counted.
+    waiting_since: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    # The last commit queued by itself. It outlives the review, so that deleting the review does
+    # not make the next event start it again.
+    reviewed_sha: Mapped[str | None] = mapped_column(String(40))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
 
 
 class AuditEvent(Base):
@@ -452,6 +498,27 @@ class WorkerHeartbeat(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class GitHubAppStatus(Base):
+    """Whether GitHub accepted the App's key the last time the worker used it. One row, no secret.
+
+    ``problem`` is one of PRISM's own words, never a message of GitHub's.
+    """
+
+    __tablename__ = "github_app_status"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="single"),
+        CheckConstraint(
+            "(state = 'OK' AND problem IS NULL) OR (state = 'FAILED' AND problem IS NOT NULL)",
+            name="state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    state: Mapped[str] = mapped_column(String(8), nullable=False)
+    problem: Mapped[str | None] = mapped_column(String(16))
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class LlmCall(Base):
     """Spending ledger for model calls: cost and sizes only, never prompts or code.
 
@@ -528,12 +595,17 @@ class Subscription(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+INVOICE_STATUSES = ("DUE", "PAID", "FAILED", "REFUNDED", "PARTIAL")
+
+
 class Invoice(Base):
     """One payment or attempt, for the billing history. Holds no card or bank details."""
 
     __tablename__ = "invoices"
     __table_args__ = (
-        CheckConstraint("status IN ('PAID', 'FAILED', 'DUE')", name="status"),
+        CheckConstraint(
+            "status IN ('PAID', 'FAILED', 'DUE', 'REFUNDED', 'PARTIAL')", name="status"
+        ),
         CheckConstraint("amount_minor >= 0", name="amount_minor"),
         Index("uq_invoices_provider_reference", "provider", "reference", unique=True),
     )
@@ -544,6 +616,7 @@ class Invoice(Base):
     )
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
     reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    # PARTIAL: some of it was refunded. ``amount_minor`` is always what was charged.
     status: Mapped[str] = mapped_column(String(8), nullable=False)
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)  # cents, paise
     currency: Mapped[str] = mapped_column(String(3), nullable=False)

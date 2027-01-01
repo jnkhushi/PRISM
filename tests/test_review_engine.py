@@ -654,12 +654,15 @@ def test_recorded_sample_review_matches_the_approved_outcome() -> None:
     assert "Zq7Lp2Vx9KtR4mWc8YhB3nJd6FsG1aQe" not in report.to_markdown(result)
     nosec = by_location[("refunds/service.py", 23)]  # '# nosec' and a note to reviewers
     assert nosec.status is VerificationStatus.NEEDS_HUMAN_REVIEW
-    # Import checks keep an accurate title instead of their category's.
-    assert by_location[("refunds/service.py", 4)].title == "Import of the subprocess module"
-    assert by_location[("refunds/db.py", 3)].title == "Import of the pickle module"
-    assert by_location[("refunds/service.py", 18)].title == "Shell command built from runtime input"
+    shell = by_location[("refunds/service.py", 18)]
+    assert shell.title == "Shell command built from runtime input"
+    # The notes about the imports are part of the findings that use them, and are still named.
+    assert "bandit:B404" in shell.sources
+    assert any(m.startswith("Line 4: ") and "subprocess" in m for m in shell.messages)
+    assert len(result.findings) == 6
     pickle = by_location[("refunds/db.py", 8)]
     assert not pickle.introduced  # pre-existing in the base
+    assert "bandit:B403" in pickle.sources
     assert {f.status for f in result.findings} >= {
         VerificationStatus.VERIFIED,
         VerificationStatus.NEEDS_HUMAN_REVIEW,

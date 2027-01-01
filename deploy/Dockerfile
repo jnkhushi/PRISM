@@ -1,10 +1,10 @@
 # One image for the API, worker, migrations and UI; docker-compose.yml picks the command.
 # Build from the repository root:  docker build -f deploy/Dockerfile -t prism-app .
-# Before production, pin the three FROM/COPY images to digests (see docs/RUNBOOK.md).
-FROM docker:29-cli AS docker-cli
+# The base images are pinned by digest; docs/RUNBOOK.md says how to renew them.
+FROM docker:29-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS docker-cli
 
-FROM python:3.14-slim
-COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /usr/local/bin/uv
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+COPY --from=ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa /uv /usr/local/bin/uv
 # Only the worker uses this, and only the worker is given the Docker socket.
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 

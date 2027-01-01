@@ -295,6 +295,23 @@ def test_failed_refresh_requires_sign_in_again(
     assert response.json()["type"].endswith("/reauth-required")
 
 
+@pytest.mark.parametrize("status", [429, 500, 502, 503])
+def test_github_trouble_does_not_sign_anyone_out(
+    client: TestClient, world: FakeGitHub, db: Session, status: int
+) -> None:
+    sign_in(client)
+    _expire_access_token(db)
+    good = world.refresh_response
+    world.refresh_response = httpx.Response(status, text="<html>Unicorn!</html>")
+
+    response = client.get("/api/repositories")
+
+    assert response.status_code == 502
+    assert response.json()["type"].endswith("/github-unreachable")
+    world.refresh_response = good  # the stored refresh token was kept, so it goes on
+    assert client.get("/api/repositories").status_code == 200
+
+
 def test_expired_refresh_token_is_not_sent(
     client: TestClient, world: FakeGitHub, db: Session
 ) -> None:
@@ -336,3 +353,23 @@ def test_github_rejecting_the_token_requires_sign_in_again(
 
     assert response.status_code == 401
     assert response.json()["type"].endswith("/reauth-required")
+
+
+def test_another_repository_with_the_old_name_is_not_shown_or_reviewed(
+    client: TestClient, world: FakeGitHub
+) -> None:
+    sign_in(client)
+    repo_id = next(
+        r["id"]
+        for r in client.get("/api/repositories").json()["items"]
+        if r["full_name"] == "acme/app"
+    )
+    world.add_pull("acme/app", 7, {}, {"a.py": "x = 1\n"}, title="SOMEONE ELSES TITLE")
+    stranger = {**world.pull_details[("acme/app", 7)]}
+    stranger["base"] = {**stranger["base"], "repo": {"id": 999_999}}
+    world.pull_details[("acme/app", 7)] = stranger
+    world.pulls["acme/app"] = [stranger]
+    for path in ("pulls", "pulls/7"):
+        response = client.get(f"/api/repositories/{repo_id}/{path}")
+        assert response.status_code == 409
+        assert "SOMEONE ELSES TITLE" not in response.text

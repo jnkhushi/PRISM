@@ -19,6 +19,7 @@ from prism import __version__
 from prism.api.account import router as account_router
 from prism.api.audits import router as audits_router
 from prism.api.auth import router as auth_router
+from prism.api.automatic import router as automatic_router
 from prism.api.billing import router as billing_router
 from prism.api.problems import install_problem_handler, with_request_id
 from prism.api.ratelimit import RateLimiter
@@ -28,7 +29,7 @@ from prism.api.workspaces import router as workspaces_router
 from prism.core.config import Settings, get_settings
 from prism.core.logging import configure_logging
 from prism.db.engine import make_engine
-from prism.monitoring import queue_status
+from prism.monitoring import github_app_health, queue_status
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -60,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_problem_handler(app)
     app.include_router(auth_router)
     app.include_router(repos_router)
+    app.include_router(automatic_router)
     app.include_router(audits_router)
     app.include_router(account_router)
     app.include_router(workspaces_router)
@@ -104,6 +106,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, 503)
         return JSONResponse({"status": status}, 200 if status == "ok" else 503)
+
+    @app.get("/api/health/github", tags=["ops"])
+    def github_health() -> JSONResponse:
+        """503 when the worker cannot sign in to GitHub as the App. Asks the database only."""
+        try:
+            with Session(engine) as session:
+                health = github_app_health(session, datetime.now(UTC))
+        except SQLAlchemyError:
+            return JSONResponse({"status": "unavailable"}, 503)
+        checked_at = health.checked_at.isoformat() if health.checked_at else None
+        return JSONResponse(
+            {**health._asdict(), "checked_at": checked_at},
+            503 if health.status == "degraded" else 200,
+        )
 
     return app
 

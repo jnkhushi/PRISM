@@ -6,6 +6,7 @@ come from outside, so they are only ever shown as plain text or in a data table.
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import Literal
 
 import streamlit as st
 
@@ -24,6 +25,7 @@ from prism_ui import components as ui
 from prism_ui.api_client import ApiError, PrismApi
 from prism_ui.settings import get_ui_settings
 
+PolicyLabel = Literal["Terms", "Privacy policy", "Refund policy"]
 CHOSEN = "prism_workspace"
 FLASH = "prism_flash"
 ROLES = {"OWNER": "Owner", "ADMIN": "Admin", "MEMBER": "Member"}
@@ -37,6 +39,7 @@ ACTIONS = {
     "audit.cancel": "Cancelled a review",
     "audit.delete": "Deleted a review",
     "repository.delete_reviews": "Deleted every review of a repository",
+    "repository.automatic_reviews": "Changed automatic reviews",
     "member.role": "Changed a role",
     "member.remove": "Removed a member",
     "member.restore": "Let a member back in",
@@ -110,6 +113,15 @@ def pick_workspace(client: PrismApi, what: str) -> WorkspaceOut | None:
     chosen = st.selectbox("Workspace", ids, index=index, format_func=lambda i: names[i])
     st.session_state[CHOSEN] = chosen
     return items[ids.index(chosen)]
+
+
+def policy_links(*links: tuple[PolicyLabel, str | None]) -> None:
+    """Links to the operator's published legal pages, for those that exist."""
+    found = [(label, url) for label, url in links if url and url.startswith("https://")]
+    if found:
+        with st.container(horizontal=True):
+            for label, url in found:
+                st.link_button(label, url)
 
 
 def usage_facts(usage: UsageOut) -> None:
@@ -364,6 +376,7 @@ def _plans(
             "After paying, the plan appears here within a few minutes. Reload the page to check. "
             "A larger plan starts at once; a smaller one starts at the next renewal."
         )
+        policy_links(("Terms", billing.terms_url), ("Refund policy", billing.refund_url))
 
 
 def _choose(
@@ -402,7 +415,13 @@ def _invoices(invoices: list[InvoiceOut]) -> None:
     if not invoices:
         ui.empty_state("No payments yet", "Payments and invoices will be listed here.")
         return
-    states = {"PAID": "Paid", "FAILED": "Failed", "DUE": "To be paid"}
+    states = {
+        "PAID": "Paid",
+        "FAILED": "Failed",
+        "DUE": "To be paid",
+        "REFUNDED": "Refunded",
+        "PARTIAL": "Partly refunded",
+    }
     st.dataframe(
         [
             {

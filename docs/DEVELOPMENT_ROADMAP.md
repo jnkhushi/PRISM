@@ -191,7 +191,7 @@ Working: the deterministic evidence gate, verdict rules (D3) with a rule trace, 
 | Excluded | Reason |
 |---|---|
 | Auto-merge / approve | Prohibited by design, not just deferred |
-| Webhook-triggered automatic audits | Cost control and consent; manual start is enough to prove value |
+| Webhook-triggered automatic audits | Cost control and consent; manual start is enough to prove value. Built later (2026-12-28), off by default |
 | Non-Python LLM analysis | Context builder is language-specific; Python first |
 | Running tests / dynamic exploit verification | Requires executing untrusted code — needs a separate sandbox design |
 | Architecture Impact Agent | Lower value per effort; V1 |

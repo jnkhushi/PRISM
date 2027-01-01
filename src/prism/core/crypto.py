@@ -13,6 +13,7 @@ import secrets
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pydantic import SecretStr
 
 NONCE_BYTES = 12  # the standard size for AES-GCM
 
@@ -51,6 +52,15 @@ def decode_key(encoded: str, *, name: str) -> bytes:
     if len(key) != 32:
         raise ValueError(f"{name} must decode to 32 bytes, got {len(key)}")
     return key
+
+
+def webhook_key(secret: SecretStr) -> bytes | None:
+    """The signing key inside a ``whsec_...`` value (Standard Webhooks), or None if unusable."""
+    try:
+        key = base64.b64decode(secret.get_secret_value().removeprefix("whsec_"), validate=True)
+    except binascii.Error, ValueError:
+        return None
+    return key if len(key) >= 16 else None  # with an empty or tiny key, anyone could sign
 
 
 def generate_key() -> str:

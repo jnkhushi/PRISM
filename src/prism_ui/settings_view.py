@@ -133,7 +133,7 @@ def _security(client: PrismApi, me: MeResponse) -> None:
     )
     if len(rows) > 1 and st.button("Sign out everywhere else"):
         client.end_other_sessions(me.csrf_token)
-        flash("Signed out", "Only this browser is still signed in.")
+        flash("Signed out everywhere else", "Only this browser is still signed in.")
 
 
 def _stored_data(client: PrismApi, me: MeResponse) -> None:

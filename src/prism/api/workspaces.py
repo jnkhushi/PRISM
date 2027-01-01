@@ -48,6 +48,7 @@ from prism.db.models import (
     Workspace,
     WorkspaceMember,
 )
+from prism.reviews import lock_jobs
 from prism.workspaces import NEVER, drop_member_access, owner_count, role_rank
 
 router = APIRouter(prefix="/api", tags=["workspaces"])
@@ -190,6 +191,7 @@ def delete_workspace(
     workspace, _ = open_workspace(viewer, workspace_id, "OWNER")
     if body.confirm_login.strip().lower() != workspace.login.lower():
         raise ProblemError(422, "confirm-mismatch", "The name does not match this workspace")
+    lock_jobs(db, Audit.workspace_id == workspace_id)
     lock_workspace(db, workspace_id)
     refuse_if_charging(db.get(Subscription, workspace_id, populate_existing=True))
     count = db.scalar(select(func.count()).where(Audit.workspace_id == workspace_id)) or 0

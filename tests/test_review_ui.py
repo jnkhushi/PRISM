@@ -208,7 +208,7 @@ def test_remediation_is_labelled_as_general_guidance(demo_mode: None) -> None:
 def test_filters_hide_rows_but_never_change_the_counts(demo_mode: None) -> None:
     at = _click(_demo_review(), "View findings")
     before = list(at.segmented_control[0].options)
-    assert before[:3] == ["All · 8", "CONFIRMED · 1", "NEEDS_REVIEW · 4"]
+    assert before[:3] == ["All · 6", "CONFIRMED · 1", "NEEDS_REVIEW · 4"]
     at.segmented_control[0].set_value("REJECTED").run()
     assert "Nothing matches these filters" in _html(at)
     assert list(at.segmented_control[0].options) == before

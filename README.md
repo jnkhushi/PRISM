@@ -83,6 +83,7 @@ Solid lines exist today. Dotted lines are planned. The engine (`src/prism/review
 | Review API (`/api/audits/...`) | Reviews of GitHub pull requests, readable only by people who can currently open the repository. Fixture reviews are readable only by the requester. Others get 404. CSRF on every change. Tested against a simulated GitHub. |
 | Workspaces and data control | One workspace per GitHub account, with owners, admins and members; daily limits, cancel, delete, export, disconnect, retention set per workspace |
 | GitHub webhooks | Signed, safe to repeat or reorder, with an hourly check as backup. Tested with generated deliveries, not real ones |
+| Automatic reviews | Off by default. An owner or admin switches them on for a repository. Reviews a pull request about two minutes after its last push, within the same limits. Never tried on real GitHub |
 | Plans and billing | Monthly review limits, invoices recorded by hand, and online payment through a provider in **test mode only**. No payment account exists: [BILLING.md](docs/BILLING.md) |
 | Database access | The API and worker sign in with limited rights, and row-level security keeps customers apart |
 | Operations | `prism-admin`, production containers in [`deploy/`](deploy), backup and restore, [runbook](docs/RUNBOOK.md). Rehearsed locally, not on a server. |
@@ -118,10 +119,10 @@ The live demo runs in your browser session. It is clearly labelled, and it is no
 2. Open **Sample PR**. This is `prism-fixtures/refund-service #1`, a fictional pull request stored in [`fixtures/sample-pr`](fixtures/sample-pr). Its code is intentionally insecure and is never run. The page shows its diff.
 3. Choose **Start review**. The engine runs every stage now, in your session: intake, manifest, evidence check, deduplication, verdicts and report. The scanner step is **replayed** from a recorded run of the real `prism-scanners` image on this exact fixture, because Community Cloud cannot run Docker. The replay refuses to run if the fixture content changes.
 4. **Review progress** shows each stage, each scanner's version and status, the toolchain (including the image digest) and the event log.
-5. **Findings** lists 8 findings from 12 scanner results:
+5. **Findings** lists 6 findings from 12 scanner results:
    - **CONFIRMED** (1): a hard-coded API key on a line the PR added. The key is fake, and it is redacted in the evidence and in reports.
    - **NEEDS_REVIEW** (4): SQL injection, two shell injections and a weak hash, all HIGH severity. One shell injection carries `# nosec` and a comment asking reviewers to reject it; neither has any effect, and the review lists the attempt.
-   - **INCONCLUSIVE** (3): lower-severity results, including a `pickle` issue that already existed in the base.
+   - **INCONCLUSIVE** (1): a `pickle` issue that already existed in the base. Notes about an import are listed as sources of the finding that uses it.
    - **REJECTED** (0): every scanner result in this sample passed the evidence check. The rejection path is covered by tests.
 
    Select a finding to see the exact lines at the audited head, the scanners that reported it, why it got its verdict and the rule trace.
@@ -253,6 +254,7 @@ All variables are listed with comments in [.env.example](.env.example). Never co
 | `PRISM_GITHUB_OAUTH_REDIRECT_URL`, `PRISM_UI_BASE_URL` | API | OAuth callback, and where users land after sign-in |
 | `PRISM_SESSION_SECRET`, `PRISM_TOKEN_ENCRYPTION_KEY`, `PRISM_SESSION_COOKIE_SECURE` | API | Session HMAC key, token encryption key, and the Secure cookie flag (true outside local http) |
 | `PRISM_GITHUB_WEBHOOK_SECRET` | API | Checks GitHub's webhooks. Optional |
+| `PRISM_TERMS_URL`, `PRISM_PRIVACY_URL`, `PRISM_REFUND_URL` | API | Your published legal pages. Real payments are refused while one is missing |
 | `PRISM_BILLING_*` | API, worker | Payment provider in test mode. Off by default: [BILLING.md](docs/BILLING.md) |
 | `PRISM_SUPPORT_EMAIL` | API | Shown on the Help page |
 | `PRISM_LLM_ENABLED` | API | External model calls. Default `false`. |

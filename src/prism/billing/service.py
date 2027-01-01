@@ -2,24 +2,34 @@
 
 ``sync`` is the only way a provider's state gets in. It locks the workspace first and asks the
 provider second, so two webhooks at once, a repeat, or an old one can never leave older state
-behind. The hourly ``reconcile`` runs the same function, so a lost webhook heals by itself.
+behind. The hourly ``reconcile`` runs the same function, so a lost webhook heals by itself, also
+the one that would have told PRISM about a purchase in the first place.
 """
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from prism.billing.dodo import DodoBilling
+from prism.billing.dodo import TEST_NAME, DodoBilling
 from prism.billing.provider import BillingError, BillingProvider, SubscriptionState
 from prism.core.config import Settings
 from prism.db.models import AuditLogEntry, Invoice, Subscription, Workspace
 
 log = logging.getLogger("prism.billing")
+
+# Someone who left the payment page can start again after this long. Until then the first payment
+# may still arrive, and a second one would be charged as well.
+UNFINISHED_BLOCKS = timedelta(hours=1)
+# How old a purchase may be for the hourly check to discover it. The provider gives up on a webhook
+# after about a day, so this also covers a server that was down for weeks.
+DISCOVERY_WINDOW = timedelta(days=35)
+# The same duplicate is reported to the workspace once in this time, not every hour.
+DUPLICATE_REPORTED_EVERY = timedelta(days=1)
 
 
 def provider_from_settings(settings: Settings, http: httpx.Client) -> BillingProvider | None:
@@ -30,12 +40,11 @@ def provider_from_settings(settings: Settings, http: httpx.Client) -> BillingPro
         or settings.billing_webhook_secret is None
     ):
         return None
-    products = {"team": settings.billing_product_team, "growth": settings.billing_product_growth}
     return DodoBilling(
         http,
         api_key=settings.billing_api_key,
         webhook_secret=settings.billing_webhook_secret,
-        products={plan: product for plan, product in products.items() if product},
+        products=settings.billing_products,
     )
 
 
@@ -46,6 +55,20 @@ def is_live(subscription: Subscription | None) -> bool:
         and subscription.provider != "manual"
         and subscription.status in ("PENDING", "ACTIVE", "PAST_DUE", "PAUSED")
     )
+
+
+def is_leftover(subscription: Subscription, provider: BillingProvider) -> bool:
+    """Bought in test mode, on a server that takes real payments now. Nobody paid for it."""
+    return subscription.provider == TEST_NAME and not provider.test_mode
+
+
+def blocks_purchase(
+    subscription: Subscription | None, provider: BillingProvider, now: datetime
+) -> bool:
+    """Whether buying a plan now could charge this customer twice."""
+    if subscription is None or not is_live(subscription) or is_leftover(subscription, provider):
+        return False
+    return subscription.status != "PENDING" or now - subscription.period_start < UNFINISHED_BLOCKS
 
 
 def lock_workspace(db: Session, workspace_id: uuid.UUID) -> Workspace | None:
@@ -69,17 +92,21 @@ def sync(
         return None
     state = provider.fetch(subscription_id)
     current = db.get(Subscription, workspace_id, populate_existing=True)
-    if current is not None and current.provider_subscription_id != subscription_id:
-        if state.status in ("ENDED", "PENDING"):
-            return workspace_id  # an old or unfinished one; the current one counts
-        if is_live(current):
-            # Two paid subscriptions. Keep the first and make it visible: someone must refund.
-            log.error("workspace %s has a second live subscription", workspace_id)
+    mine = current is not None and current.provider == provider.name
+    if current is None or (mine and current.provider_subscription_id == subscription_id):
+        _store(db, provider, workspace_id, current, state, now)
+    elif state.status in ("ENDED", "PENDING"):
+        pass  # an old or unfinished one; the current one counts
+    elif is_live(current) and current.status != "PENDING" and not is_leftover(current, provider):
+        # Two paid subscriptions. Keep the first and make it visible: someone must refund.
+        log.error("workspace %s has a second live subscription", workspace_id)
+        if not _duplicate_reported(db, workspace_id, now):
             _log(db, "billing.duplicate_subscription", workspace_id, outcome="failure")
-            return workspace_id
-    _store(db, provider, workspace_id, current, state, now)
+    else:
+        _store(db, provider, workspace_id, current, state, now)
+    # Whichever subscription counts, the history shows every payment that was made.
     for payment in provider.payments(subscription_id):
-        values = {"status": "PAID" if payment.paid else "FAILED"}
+        values = {"status": payment.status}
         db.execute(
             pg_insert(Invoice)
             .values(
@@ -130,6 +157,21 @@ def _store(
         _log(db, "billing.update", workspace_id, plan=state.plan, status=state.status)
 
 
+def _duplicate_reported(db: Session, workspace_id: uuid.UUID, now: datetime) -> bool:
+    return (
+        db.scalar(
+            select(AuditLogEntry.id)
+            .where(
+                AuditLogEntry.workspace_id == workspace_id,
+                AuditLogEntry.action == "billing.duplicate_subscription",
+                AuditLogEntry.ts > now - DUPLICATE_REPORTED_EVERY,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def _log(
     db: Session, action: str, workspace_id: uuid.UUID, *, outcome: str = "success", **details: str
 ) -> None:
@@ -139,20 +181,38 @@ def _log(
 
 
 def reconcile(db: Session, provider: BillingProvider, now: datetime) -> int:
-    """Ask again about every subscription that may still change. Commits one at a time."""
-    ids = db.scalars(
-        select(Subscription.provider_subscription_id).where(
-            Subscription.provider == provider.name,
-            Subscription.status != "ENDED",
-            Subscription.provider_subscription_id.is_not(None),
+    """Ask again about every subscription that may still change, and look for purchases that PRISM
+    never heard of. Commits one at a time. Returns how many of them belong to a workspace."""
+    if not provider.test_mode:
+        # The first run after test mode was switched off: what was bought there gives nothing now.
+        db.execute(
+            update(Subscription)
+            .where(Subscription.provider == TEST_NAME, Subscription.status != "ENDED")
+            .values(status="ENDED", updated_at=now)
         )
-    ).all()
+        db.commit()
+    known = [
+        str(found)
+        for found in db.scalars(
+            select(Subscription.provider_subscription_id).where(
+                Subscription.provider == provider.name,
+                Subscription.status != "ENDED",
+                Subscription.provider_subscription_id.is_not(None),
+            )
+        )
+    ]
+    db.commit()  # nothing may stay open while the provider is asked
+    try:
+        running = provider.running_since(now - DISCOVERY_WINDOW)
+    except BillingError as exc:
+        log.warning("billing check did not look for unknown purchases: %s", exc)
+        running = []
     checked = 0
-    for subscription_id in ids:
+    for subscription_id in dict.fromkeys([*known, *running]):
         try:
-            sync(db, provider, str(subscription_id), now)
+            workspace_id = sync(db, provider, subscription_id, now)
             db.commit()
-            checked += 1
+            checked += workspace_id is not None
         except BillingError as exc:
             db.rollback()
             log.warning("billing check skipped: %s", exc)

@@ -13,13 +13,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import Engine, delete, select, update
+from sqlalchemy import Engine, delete, func, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
 
 from prism.core.config import Settings
 from prism.db.models import (
     Audit,
+    AuditLogEntry,
+    GitHubAppStatus,
     Installation,
     Job,
     Repository,
@@ -393,11 +395,16 @@ class Committed:
 def committed(db_engine: Engine) -> Iterator[Committed]:
     """Empties the tables it filled. Every other test cleans up after itself or never commits."""
     with Session(db_engine) as session:
+        newest = session.scalar(select(func.max(AuditLogEntry.id))) or 0
+        session.rollback()
         try:
             yield Committed(db_engine, session)
         finally:
             session.rollback()
-            for table in (Audit, Workspace, User):  # the rest goes with them
+            # The activity log outlives its workspace, so it does not go with the others.
+            session.execute(delete(AuditLogEntry).where(AuditLogEntry.id > newest))
+            # The rest goes with them. The note about the App's key belongs to none of them.
+            for table in (Audit, Workspace, User, GitHubAppStatus):
                 session.execute(delete(table))
             session.commit()
 
@@ -461,3 +468,15 @@ def test_a_review_locked_by_something_else_is_skipped_not_waited_for(committed: 
         holder.rollback()
     last = queue.take()
     assert last is not None and last[1] == held
+
+
+def test_a_cancelled_review_stays_cancelled_when_its_worker_died(queue: Queue) -> None:
+    job = queue.add("a1", queue.customer("a"))
+    job.state, job.attempts = "RUNNING", job.max_attempts
+    job.lease_expires_at = START
+    audit = queue.db.get_one(Audit, job.audit_id)
+    audit.status = "CANCELLED"
+    queue.db.commit()
+    assert queue.take() is None
+    queue.db.expire_all()
+    assert (job.state, audit.status, audit.failure_reason) == ("DONE", "CANCELLED", None)

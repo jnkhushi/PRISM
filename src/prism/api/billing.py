@@ -22,9 +22,16 @@ from prism.api.schemas import (
 )
 from prism.api.sessions import record_audit, utcnow
 from prism.api.workspaces import WorkspaceId, open_workspace, usage_out
+from prism.billing.dodo import TEST_NAME
 from prism.billing.plans import PAID_PLANS, is_upgrade
 from prism.billing.provider import BillingError, BillingProvider
-from prism.billing.service import is_live, lock_workspace, provider_from_settings, sync
+from prism.billing.service import (
+    blocks_purchase,
+    is_live,
+    lock_workspace,
+    provider_from_settings,
+    sync,
+)
 from prism.billing.usage import entitlement
 from prism.core.config import Settings
 from prism.db.models import Invoice, Subscription
@@ -40,7 +47,7 @@ BillingDep = Annotated[BillingProvider | None, Depends(get_billing)]
 
 
 def _price(settings: Settings, plan: str) -> str | None:
-    return {"team": settings.billing_price_team, "growth": settings.billing_price_growth}.get(plan)
+    return settings.billing_prices.get(plan)
 
 
 def _billing_out(
@@ -49,9 +56,12 @@ def _billing_out(
     db = viewer.db
     workspace, _ = open_workspace(viewer, workspace_id, "ADMIN")
     subscription = db.get(Subscription, workspace_id, populate_existing=True)
+    test_mode = provider is not None and provider.test_mode
+    # A payment made in test mode never belongs in a history of real ones.
+    hidden = () if test_mode else (Invoice.provider != TEST_NAME,)
     invoices = db.scalars(
         select(Invoice)
-        .where(Invoice.workspace_id == workspace_id)
+        .where(Invoice.workspace_id == workspace_id, *hidden)
         .order_by(Invoice.issued_at.desc())
         .limit(50)
     ).all()
@@ -69,7 +79,9 @@ def _billing_out(
         )
     return BillingOut(
         online_payments=provider is not None,
-        test_mode=provider is not None and provider.test_mode,
+        test_mode=test_mode,
+        terms_url=viewer.settings.terms_url,
+        refund_url=viewer.settings.refund_url,
         usage=usage_out(entitlement(db, workspace, utcnow())),
         plans=[
             PlanOut(
@@ -126,14 +138,21 @@ def _sellable(viewer: Viewer, provider: BillingProvider, plan: str) -> None:
         raise ProblemError(422, "unknown-plan", "This plan cannot be bought here")
 
 
-def _my_subscription(viewer: Viewer, workspace_id: WorkspaceId) -> tuple[Subscription, str]:
+def _my_subscription(
+    viewer: Viewer, workspace_id: WorkspaceId, provider: BillingProvider | None
+) -> tuple[Subscription, str, BillingProvider]:
     """The live online subscription of a workspace this person owns."""
     open_workspace(viewer, workspace_id, "OWNER")
     subscription = viewer.db.get(Subscription, workspace_id, populate_existing=True)
     reference = subscription.provider_subscription_id if subscription else None
-    if subscription is None or reference is None or not is_live(subscription):
+    if (
+        subscription is None
+        or reference is None
+        or not is_live(subscription)
+        or (provider is not None and subscription.provider != provider.name)
+    ):
         raise ProblemError(409, "no-subscription", "There is no online subscription to change")
-    return subscription, reference
+    return subscription, reference, _need(provider)
 
 
 def _return_url(viewer: Viewer) -> str:
@@ -172,7 +191,8 @@ def start_checkout(
         # Never take money for an account that cannot start reviews.
         raise ProblemError(403, "workspace-not-active", "This account is not active yet")
     lock_workspace(viewer.db, workspace_id)
-    if is_live(viewer.db.get(Subscription, workspace_id, populate_existing=True)):
+    current = viewer.db.get(Subscription, workspace_id, populate_existing=True)
+    if blocks_purchase(current, billing, utcnow()):
         raise ProblemError(409, "already-subscribed", "This workspace already has a subscription")
     url = _ask(lambda: billing.checkout_url(workspace_id, body.plan, _return_url(viewer)))
     _log(viewer, request, "billing.checkout", workspace_id, plan=body.plan)
@@ -190,8 +210,7 @@ def change_plan(
 ) -> BillingOut:
     """A bigger plan starts at once and is charged for the rest of the period. A smaller one
     starts at the next renewal; choosing the current plan again takes that back."""
-    subscription, reference = _my_subscription(viewer, workspace_id)
-    billing = _need(provider)
+    subscription, reference, billing = _my_subscription(viewer, workspace_id, provider)
     _sellable(viewer, billing, body.plan)
     if subscription.plan != body.plan:
         bigger = is_upgrade(subscription.plan, body.plan)
@@ -238,8 +257,7 @@ def _set_cancel(
     *,
     stop: bool,
 ) -> BillingOut:
-    _, reference = _my_subscription(viewer, workspace_id)
-    billing = _need(provider)
+    _, reference, billing = _my_subscription(viewer, workspace_id, provider)
     _ask(lambda: billing.set_cancel(reference, cancel=stop))
     _log(viewer, request, "billing.cancel" if stop else "billing.resume", workspace_id)
     _ask(lambda: sync(viewer.db, billing, reference, utcnow()))
@@ -255,7 +273,8 @@ def open_portal(
     open_workspace(viewer, workspace_id, "OWNER")
     billing = _need(provider)
     subscription = viewer.db.get(Subscription, workspace_id)
-    customer = subscription.provider_customer_id if subscription else None
+    known = subscription is not None and subscription.provider == billing.name
+    customer = subscription.provider_customer_id if subscription and known else None
     if customer is None:
         raise ProblemError(409, "no-subscription", "There is nothing to manage yet")
     return LinkOut(url=_ask(lambda: billing.portal_url(customer, _return_url(viewer))))

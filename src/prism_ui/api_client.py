@@ -17,6 +17,7 @@ from prism.api.schemas import (
     ActivityResponse,
     AuditOut,
     AuditsResponse,
+    AutomaticReviewsOut,
     BillingOut,
     DeletedOut,
     DisconnectOut,
@@ -123,6 +124,13 @@ class PrismApi:
 
     def pull(self, repo_id: uuid.UUID, number: int) -> PullDetailOut:
         return self._get(f"/api/repositories/{repo_id}/pulls/{int(number)}", PullDetailOut)
+
+    def automatic_reviews(self, repo_id: uuid.UUID) -> AutomaticReviewsOut:
+        return self._get(f"/api/repositories/{repo_id}/automatic-reviews", AutomaticReviewsOut)
+
+    def set_automatic_reviews(self, repo_id: uuid.UUID, enabled: bool, csrf_token: str) -> None:
+        path = f"/api/repositories/{repo_id}/automatic-reviews"
+        self._change("PUT", path, csrf_token, json={"enabled": enabled})
 
     def fixtures(self) -> FixturesResponse:
         return self._get("/api/fixtures", FixturesResponse)

@@ -23,9 +23,14 @@ from prism.review import report
 from prism.review.evidence import MAX_LINE_CHARS
 from prism.review.manifest import build_manifest
 from prism.review.models import Severity
-from prism.review.pipeline import run_review
-from prism.review.scanners import MAX_FINDINGS_PER_TOOL, interpret
-from prism.review.source import ReviewSource, Snapshot
+from prism.review.pipeline import ScannersFailedError, run_review
+from prism.review.scanners import (
+    MAX_FINDINGS_PER_TOOL,
+    RecordedScannerRunner,
+    interpret,
+    unread_files,
+)
+from prism.review.source import ReviewSource, Snapshot, load_fixture
 
 
 def _bandit_errors(*paths: str) -> str:
@@ -170,3 +175,73 @@ def test_findings_the_pull_request_adds_come_first() -> None:
     assert [f.introduced for f in result.findings] == [True, False]
     text = report.to_markdown(result)
     assert text.index("this pull request adds: 1") < text.index("Already there before: 1")
+
+
+# --- A scanner's silence counts only for the files it read ----------------------------------------
+
+
+def _bandit_read(*paths: str) -> str:
+    read = {f"/scan/src/{p}": {"loc": 1} for p in paths}
+    return json.dumps({"results": [], "errors": [], "metrics": {**read, "_totals": {"loc": 1}}})
+
+
+def _opengrep_read(*paths: str, **extra: object) -> str:
+    scanned = [f"/scan/src/{p}" for p in paths]
+    return json.dumps({"results": [], "errors": [], "paths": {"scanned": scanned}, **extra})
+
+
+def test_tools_that_name_every_file_are_complete() -> None:
+    files = {"app.py": "x = 1", "pkg/__init__.py": "", "notes.md": "text"}
+    read = ("app.py", "pkg/__init__.py")
+    result = run_review(
+        _source(files), FakeRunner(all_ok(_bandit_read(*read), _opengrep_read(*read)))
+    )
+    assert not result.is_partial
+
+
+@pytest.mark.parametrize("tool", ["bandit", "opengrep"])
+def test_a_scan_that_read_nothing_does_not_look_clean(tool: str) -> None:
+    """For example when the scanner's user may not open the folder: no error, and no results."""
+    bandit = _bandit_read() if tool == "bandit" else _bandit_read("app.py")
+    opengrep = _opengrep_read() if tool == "opengrep" else _opengrep_read("app.py")
+    result = run_review(_source(), FakeRunner(all_ok(bandit, opengrep)))
+    (reason,) = result.partial_reasons
+    assert reason == (
+        f"{tool} could not read 1 changed file(s), so it found nothing in them: app.py"
+    )
+
+
+def test_type_stubs_are_only_expected_from_the_tool_that_reads_them() -> None:
+    files = {"app.pyi": "x: int"}
+    result = run_review(_source(files), FakeRunner(all_ok(_bandit_read(), _opengrep_read())))
+    (reason,) = result.partial_reasons
+    assert reason.startswith("opengrep could not read 1")
+    assert "Bandit does not read type stubs: app.pyi" in result.not_checked
+
+
+def test_rules_that_did_not_run_make_the_review_partial() -> None:
+    out = _opengrep_read("app.py", skipped_rules=[{"rule_id": "a"}, {"rule_id": "b"}])
+    result = run_review(_source(), FakeRunner(all_ok(opengrep=out)))
+    assert result.partial_reasons == ("opengrep: the tool did not run 2 of its rules",)
+
+
+@pytest.mark.parametrize("out", ["", "null", "{}"])
+def test_a_missing_secret_report_is_not_a_clean_one(out: str) -> None:
+    """Gitleaks writes ``[]`` when it finds nothing. ``null`` used to stop the whole review."""
+    raws = [*all_ok()[:2], raw("gitleaks", out)]
+    result = run_review(_source(), FakeRunner(raws))
+    assert result.is_partial
+    assert result.scanner_runs[2].status.value == "INVALID_OUTPUT"
+    with pytest.raises(ScannersFailedError):
+        run_review(_source(), FakeRunner([raw(t, out) for t in ("bandit", "opengrep", "gitleaks")]))
+
+
+def test_the_recorded_real_scan_names_every_file() -> None:
+    """The check reads the real tools' own lists, as they were recorded."""
+    head = load_fixture("sample-pr-1").head
+    raws, _ = RecordedScannerRunner().run(head)
+    for one in raws:
+        assert unread_files(one.tool, one.stdout, head) == ()
+        more = Snapshot({**head.files, "late.py": "x = 1"}, {})
+        expected = () if one.tool == "gitleaks" else ("late.py",)
+        assert unread_files(one.tool, one.stdout, more) == expected

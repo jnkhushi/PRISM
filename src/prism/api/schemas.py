@@ -55,6 +55,23 @@ class RepositoriesResponse(BaseModel):
     access_checked_at: datetime | None
 
 
+class AutomaticReviewsIn(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+class SkippedReviewOut(BaseModel):
+    pr_number: int
+    reason: str  # an outcome of prism.worker.automatic, e.g. "draft" or "plan-limit"
+    at: datetime
+
+
+class AutomaticReviewsOut(BaseModel):
+    enabled: bool
+    can_change: bool  # an owner or admin of the workspace
+    # Pull requests whose latest change was not reviewed, newest first.
+    skipped: list[SkippedReviewOut]
+
+
 class PullSummaryOut(BaseModel):
     number: int
     title: str
@@ -193,6 +210,7 @@ class AuditOut(BaseModel):
     merge_base_sha: str | None = None
     status: str  # QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED
     requested_by_me: bool = True
+    automatic: bool = False  # started by a pull request event, not by a person
     can_delete: bool = False
     current_stage: str | None
     is_partial: bool
@@ -369,7 +387,7 @@ class SubscriptionOut(BaseModel):
 
 class InvoiceOut(BaseModel):
     reference: str
-    status: Literal["PAID", "FAILED", "DUE"]
+    status: Literal["PAID", "FAILED", "DUE", "REFUNDED", "PARTIAL"]
     amount_minor: int
     currency: str
     issued_at: datetime
@@ -383,6 +401,8 @@ class BillingOut(BaseModel):
     plans: list[PlanOut]
     subscription: SubscriptionOut | None
     invoices: list[InvoiceOut]
+    terms_url: str | None = None
+    refund_url: str | None = None
 
 
 class PlanChoice(BaseModel):
@@ -399,6 +419,9 @@ class AboutOut(BaseModel):
     version: str
     support_email: str | None
     reviews_possible: bool
+    terms_url: str | None = None
+    privacy_url: str | None = None
+    refund_url: str | None = None
 
 
 class DeletedOut(BaseModel):

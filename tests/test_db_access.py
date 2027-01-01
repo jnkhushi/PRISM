@@ -140,6 +140,7 @@ def test_every_table_has_a_decision(db: Session) -> None:
     # Not protected by rows: needed before anyone is known, or while access is being worked out.
     assert tables - protected == {
         "audit_log",
+        "github_app_status",
         "installations",
         "oauth_login_states",
         "repo_access",

@@ -33,19 +33,24 @@ x-api-env: &api-env
   PRISM_UI_BASE_URL: https://${PRISM_DOMAIN:?}
   PRISM_GITHUB_WEBHOOK_SECRET: ${PRISM_GITHUB_WEBHOOK_SECRET:-}
   PRISM_SUPPORT_EMAIL: ${PRISM_SUPPORT_EMAIL:-}
+  PRISM_TERMS_URL: ${PRISM_TERMS_URL:-}
+  PRISM_PRIVACY_URL: ${PRISM_PRIVACY_URL:-}
+  PRISM_REFUND_URL: ${PRISM_REFUND_URL:-}
   # Payments: off until all of these are set (docs/BILLING.md).
   PRISM_BILLING_PROVIDER: ${PRISM_BILLING_PROVIDER:-none}
   PRISM_BILLING_LIVE_APPROVED: ${PRISM_BILLING_LIVE_APPROVED:-false}
   PRISM_BILLING_API_KEY: ${PRISM_BILLING_API_KEY:-}
   PRISM_BILLING_WEBHOOK_SECRET: ${PRISM_BILLING_WEBHOOK_SECRET:-}
+  PRISM_BILLING_PRODUCT_SOLO: ${PRISM_BILLING_PRODUCT_SOLO:-}
   PRISM_BILLING_PRODUCT_TEAM: ${PRISM_BILLING_PRODUCT_TEAM:-}
   PRISM_BILLING_PRODUCT_GROWTH: ${PRISM_BILLING_PRODUCT_GROWTH:-}
+  PRISM_BILLING_PRICE_SOLO: ${PRISM_BILLING_PRICE_SOLO:-}
   PRISM_BILLING_PRICE_TEAM: ${PRISM_BILLING_PRICE_TEAM:-}
   PRISM_BILLING_PRICE_GROWTH: ${PRISM_BILLING_PRICE_GROWTH:-}
 
 services:
   caddy:
-    image: caddy:2
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     ports: ["80:80", "443:443"]
     environment:
@@ -62,6 +67,7 @@ services:
         ipv4_address: 172.30.10.250
         # The UI reaches the API at the public https address, through this same proxy.
         aliases: ["${PRISM_DOMAIN:?}"]
+    mem_limit: 256m
     logging: *logging
     depends_on: [api, ui]
 
@@ -157,7 +163,7 @@ services:
       postgres: { condition: service_healthy }
 
   postgres:
-    image: postgres:16
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     # Without this, the log quotes every row the database refuses, and a row can hold code.
     command: ["postgres", "-c", "log_error_verbosity=terse"]
     restart: unless-stopped
@@ -178,7 +184,7 @@ services:
       retries: 20
 
   backup:
-    image: postgres:16
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     restart: unless-stopped
     entrypoint: ["/bin/bash", "/backup.sh"]
     environment:

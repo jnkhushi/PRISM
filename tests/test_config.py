@@ -42,3 +42,19 @@ def test_budget_must_be_positive(settings: Settings) -> None:
             audit_budget_usd=Decimal("0"),
             _env_file=None,  # type: ignore[call-arg]
         )
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_github_settings_are_not_set(monkeypatch: pytest.MonkeyPatch, blank: str) -> None:
+    """Copied from the example and never filled in. The API must not promise reviews then."""
+    monkeypatch.setenv("PRISM_DATABASE_URL", "postgresql+psycopg://u:p@h/db")
+    monkeypatch.setenv("PRISM_GITHUB_APP_CLIENT_ID", "Iv23liTEST")
+    for name in ("PRIVATE_KEY_FILE", "CLIENT_SECRET"):
+        monkeypatch.setenv(f"PRISM_GITHUB_APP_{name}", blank)
+    monkeypatch.setenv("PRISM_GITHUB_WEBHOOK_SECRET", blank)
+
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert (s.github_app_private_key_file, s.github_app_client_secret) == (None, None)
+    assert s.github_webhook_secret is None
+    assert not s.github_reviews_possible

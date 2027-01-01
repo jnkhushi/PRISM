@@ -1,7 +1,8 @@
 """Reviews (API_DESIGN §2.3–2.5) of the labelled sample and of GitHub pull requests.
 
 The API never runs scanners or the engine: it records the request and queues a job; the
-``prism-worker`` process does the work.
+``prism-worker`` process does the work. Reviews that start by themselves are queued by the worker
+(``prism.worker.automatic``).
 
 Who may read a review (``Viewer.readable_audit`` is the only way to load one):
 
@@ -23,7 +24,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -36,7 +37,13 @@ from prism.api.authz import (
 )
 from prism.api.deps import AuthDep, CsrfAuthDep, DbDep, SettingsDep
 from prism.api.problems import ProblemError
-from prism.api.repos import ClientFactoryDep, ensure_fresh, github_problem, viewable_repo
+from prism.api.repos import (
+    ClientFactoryDep,
+    check_same_repository,
+    ensure_fresh,
+    github_problem,
+    viewable_repo,
+)
 from prism.api.schemas import (
     AuditCreate,
     AuditEventOut,
@@ -50,7 +57,7 @@ from prism.api.schemas import (
     ScannerRunOut,
 )
 from prism.api.sessions import record_audit, utcnow
-from prism.billing.usage import count_review, credit_review, entitlement
+from prism.billing.usage import LimitReachedError, count_review, credit_review, take_review
 from prism.core.config import Settings
 from prism.db.models import (
     AUDIT_TERMINAL,
@@ -71,6 +78,7 @@ from prism.github.fetch import MAX_CHANGED_FILES
 from prism.github.rest import GitHubApiError, GitHubRestClient
 from prism.review.present import finding_payload, fixture_payload, status_counts
 from prism.review.source import SourceError, load_fixture
+from prism.reviews import delete_reviews
 
 router = APIRouter(prefix="/api", tags=["audits"])
 
@@ -162,6 +170,7 @@ def _audit_out(viewer: Viewer, audit: Audit, *, detail: bool) -> AuditOut:
         head_sha=audit.head_sha,
         merge_base_sha=audit.merge_base_sha,
         requested_by_me=audit.requested_by == viewer.user_id,
+        automatic=audit.automatic,
         can_delete=viewer.may_manage(audit),
         status=audit.status,
         current_stage=audit.current_stage,
@@ -292,6 +301,7 @@ def _github_audit(viewer: Viewer, repository_id: uuid.UUID, number: int) -> Audi
         pull = viewer.factory().get_pull(repo.full_name, number)
     except GitHubApiError as exc:
         raise github_problem(exc) from None
+    check_same_repository(repo, pull)
     if pull.state != "open":
         raise ProblemError(409, "pull-not-open", "This pull request is closed")
     if pull.changed_files > MAX_CHANGED_FILES:
@@ -333,32 +343,51 @@ def _take_review(db: Session, workspace_id: uuid.UUID) -> None:
     workspace = db.get(Workspace, workspace_id, with_for_update=True, populate_existing=True)
     if workspace is None:
         raise ProblemError(404, "not-found", "Not found")
-    today = utcnow().date()
-    if workspace.usage_day != today:
-        workspace.usage_day, workspace.usage_count = today, 0
-    if workspace.usage_count >= workspace.daily_review_limit:
-        raise ProblemError(
+    try:
+        take_review(db, workspace, utcnow())
+    except LimitReachedError as exc:
+        raise _limit_problem(exc, workspace) from None
+
+
+def _limit_problem(exc: LimitReachedError, workspace: Workspace) -> ProblemError:
+    if exc.allowed is None:
+        return ProblemError(
             429,
             "review-limit",
             "Daily review limit reached",
             detail=f"{workspace.daily_review_limit} reviews per day (UTC). It resets at midnight.",
         )
-    allowed = entitlement(db, workspace, utcnow())
-    if allowed.payment_overdue:
-        raise ProblemError(
+    if exc.code == "payment-overdue":
+        return ProblemError(
             402,
             "payment-overdue",
             "New reviews are paused until the payment goes through",
             detail="An owner can fix it under Plan and billing. Existing reviews stay readable.",
         )
-    if allowed.remaining == 0:
-        raise ProblemError(
-            402,
-            "plan-limit",
-            f"All {allowed.limit} reviews in the {allowed.plan.name} plan are used",
-            detail=f"The next ones are available from {allowed.window_end:%d %B %Y} (UTC).",
-        )
-    workspace.usage_count += 1
+    return ProblemError(
+        402,
+        "plan-limit",
+        f"All {exc.allowed.limit} reviews in the {exc.allowed.plan.name} plan are used",
+        detail=f"The next ones are available from {exc.allowed.window_end:%d %B %Y} (UTC).",
+    )
+
+
+def _take_over(viewer: Viewer, audit: Audit) -> bool:
+    """A person asked for a review that had started by itself. From now on it is theirs, so a
+    newer push does not replace it. False if it ended in the meantime."""
+    taken = viewer.db.scalar(
+        update(Audit)
+        .where(Audit.id == audit.id, Audit.automatic, Audit.status.not_in(AUDIT_TERMINAL))
+        .values(automatic=False, requested_by=viewer.user_id)
+        .returning(Audit.id)
+    )
+    viewer.db.commit()
+    if taken is None:  # it ended, or someone else took it over
+        status = viewer.db.scalar(select(Audit.status).where(Audit.id == audit.id))
+        if status is None or status in AUDIT_TERMINAL:
+            return False
+    viewer.db.refresh(audit)
+    return True
 
 
 def _enqueue(viewer: Viewer, audit: Audit, request: Request) -> AuditOut | JSONResponse:
@@ -366,7 +395,7 @@ def _enqueue(viewer: Viewer, audit: Audit, request: Request) -> AuditOut | JSONR
 
     def existing_response() -> JSONResponse | None:
         twin = _active_twin(db, audit)
-        if twin is None:
+        if twin is None or (twin.automatic and not _take_over(viewer, twin)):
             return None
         return JSONResponse(_audit_out(viewer, twin, detail=False).model_dump(mode="json"), 200)
 
@@ -486,7 +515,7 @@ def delete_audit(
 ) -> Response:
     """Permanently delete a review with its findings, evidence and reports."""
     audit = _managed_audit(viewer, audit_id)
-    viewer.db.execute(delete(Audit).where(Audit.id == audit.id))
+    delete_reviews(viewer.db, Audit.id == audit.id)
     _log(viewer, request, "audit.delete", {"audit_id": str(audit_id)}, audit)
     viewer.db.commit()
     return Response(status_code=204)

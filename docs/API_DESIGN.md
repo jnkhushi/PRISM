@@ -5,7 +5,8 @@
 > `DELETE /api/audits/{id}`; `PUT /api/audits/{id}/findings/{public_id}/feedback`;
 > `GET /api/workspaces`; `GET /api/repositories/{id}/export.json`;
 > `DELETE /api/repositories/{id}/reviews` (repository administrators); `POST /api/me/disconnect`;
-> `DELETE /api/me`; `GET /api/health/worker`. Every change needs the CSRF header.
+> `DELETE /api/me`; `GET /api/health/worker`; `GET /api/health/github` (`healthy`, `degraded` with 503, or `unknown`).
+> Every change needs the CSRF header.
 
 REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/api/openapi.json`. Live progress via Server-Sent Events.
 
@@ -33,7 +34,7 @@ REST over HTTPS, JSON, prefix `/api`. FastAPI generates the OpenAPI spec at `/ap
 |---|---|---|
 | GET | `/api/auth/github/login` | Starts GitHub user authorization; sets pre-login `state` cookie; 302 to GitHub |
 | GET | `/api/auth/github/callback?code&state` | Validates `state`, exchanges code, upserts user, creates session, 302 to the UI (fixed URL from settings, never from the request) |
-| POST | `/api/auth/logout` | Revokes session |
+| POST | `/api/auth/logout` | Revokes session. The last one also ends the GitHub token |
 | GET | `/api/me` | `{ user, csrf_token }` |
 
 ### 2.2 Repositories & PRs
@@ -118,7 +119,11 @@ Rules: only `VERIFIED` and `NEEDS_HUMAN_REVIEW` (the latter explicitly labelled)
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/github/webhook` | HMAC-verified. MVP handles only `installation` / `installation_repositories` events (keep installations table in sync). PR-triggered audits are V1+. |
+| POST | `/api/webhooks/github` | HMAC-verified, each delivery handled once. Installation, repository and authorization events take access away. `pull_request` (opened, synchronize, reopened, ready_for_review) asks the worker to look at that pull request; closed and converted_to_draft do so when an automatic review of it still waits |
+| GET | `/api/repositories/{repo_id}/automatic-reviews` | `{ "enabled": bool, "can_change": bool, "skipped": [{ "pr_number", "reason", "at" }] }`: pull requests whose latest change was not reviewed. Anyone who can read the repository |
+| PUT | `/api/repositories/{repo_id}/automatic-reviews` | Body `{ "enabled": bool }`. Workspace owners and admins. Recorded in the activity log |
+
+Reasons: `draft`, `closed`, `too-large`, `switched-off`, `review-limit`, `plan-limit`, `payment-overdue`, `not-readable` (GitHub refuses access), `github-error` (gave up after several tries).
 
 ### 2.8 Ops
 

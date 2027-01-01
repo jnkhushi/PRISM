@@ -214,3 +214,80 @@ def test_network_errors_are_wrapped() -> None:
     with pytest.raises(GitHubApiError) as info:
         _client(handler).list_installations()
     assert info.value.code == "unreachable"
+
+
+# --- Renamed repositories ------------------------------------------------------------------------
+
+
+def test_a_renamed_repository_is_followed_to_its_id() -> None:
+    gh = FakeGitHub()
+    gh.add_pull("acme/app", 7, {"a.py": "x = 1\n"}, {"a.py": "x = 2\n"})
+    gh.pulls["acme/app"] = [pull(n) for n in range(1, 4)]
+    gh.renamed = {"acme/app": 1001}
+    client = _client(gh.handler)
+
+    detail = client.get_pull("acme/app", 7)
+    entries, _ = client.get_tree("acme/app", detail.head_sha)
+
+    assert client.get_blob("acme/app", entries[0].sha, max_bytes=100) == b"x = 2\n"
+    assert len(client.list_open_pulls("acme/app")) == 3
+    followed = [r for r in gh.requests if r.url.path.startswith("/repositories/1001/")]
+    assert len(followed) == 4
+    tree = next(r for r in followed if "/git/trees/" in r.url.path)
+    assert tree.url.params["recursive"] == "1"  # the redirect did not lose the question
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://evil.example/repositories/1/pulls/7",
+        "http://api.github.com/repositories/1/pulls/7",
+        "https://api.github.com.evil.example/repositories/1/pulls/7",
+        "https://api.github.com@evil.example/repositories/1/pulls/7",
+        "//evil.example/repositories/1/pulls/7",
+    ],
+)
+def test_the_token_is_never_sent_along_a_redirect_elsewhere(location: str) -> None:
+    asked: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(301, headers={"location": location})
+
+    client = _client(handler)
+    for call in (
+        lambda: client.get_pull("acme/app", 7),
+        lambda: client.get_blob("acme/app", "a" * 40, max_bytes=9),
+    ):
+        with pytest.raises(GitHubApiError) as error:
+            call()
+        assert error.value.code == "malformed"
+    assert [r.url.host for r in asked] == ["api.github.com"] * 2
+
+
+def test_redirects_in_a_circle_end() -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(302, headers={"location": request.url.path})
+
+    client = _client(handler)
+    with pytest.raises(GitHubApiError, match="Too many redirects"):
+        client.get_pull("acme/app", 7)
+    with pytest.raises(GitHubApiError, match="Too many redirects"):
+        client.get_blob("acme/app", "a" * 40, max_bytes=9)
+    assert len(asked) == 6
+
+
+def test_the_webhook_secret_is_not_kept() -> None:
+    gh = FakeGitHub()
+    gh.webhook_config = {
+        "url": "https://prism.example/api/webhooks/github",
+        "content_type": "json",
+        "insecure_ssl": "0",
+        "secret": "what-github-answers",
+    }
+    config = _client(gh.handler).get_webhook_config()
+    assert (config.has_secret, config.verifies_tls, config.content_type) == (True, True, "json")
+    assert "what-github-answers" not in repr(config)

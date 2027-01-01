@@ -135,6 +135,10 @@ def pull_detail(
     }
 
 
+def automatic_reviews(**extra: Any) -> dict[str, Any]:
+    return {"enabled": False, "can_change": False, "skipped": [], **extra}
+
+
 def problem(status: int, slug: str, title: str, detail: str | None = None) -> httpx.Response:
     body: dict[str, Any] = {"type": f"https://prism.dev/errors/{slug}", "title": title}
     if detail is not None:
@@ -181,6 +185,7 @@ class FakePrismApi:
             "GET /api/repositories": repositories(),
             f"GET /api/repositories/{REPO_ID}/pulls": pulls(),
             f"GET /api/repositories/{REPO_ID}/pulls/42": pull_detail(),
+            f"GET /api/repositories/{REPO_ID}/automatic-reviews": automatic_reviews(),
             "GET /api/audits": {"items": []},
             "GET /api/workspaces": {
                 "items": [workspace()],

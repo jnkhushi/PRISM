@@ -277,3 +277,19 @@ def test_help_does_not_invent_a_support_address(api: FakePrismApi) -> None:  # n
     api.routes["GET /api/about"]["support_email"] = "help@prism.example"
     at = _open(view="help")
     assert any("help@prism.example" in t.value for t in at.text)
+
+
+def test_refunds_and_legal_pages_are_shown(owner: FakePrismApi) -> None:
+    paid = {"amount_minor": 2900, "currency": "USD", "issued_at": "2026-12-01T00:00:00Z"}
+    owner.routes[f"GET {WS}/billing"] = billing(
+        invoices=[
+            {"reference": "pay_1", "status": "REFUNDED", **paid},
+            {"reference": "pay_2", "status": "PARTIAL", **paid},
+        ],
+        terms_url="https://prism.example/terms",
+        refund_url="javascript:alert(1)",
+    )
+    at = _open(view="billing")
+    assert list(at.dataframe[0].value["State"]) == ["Refunded", "Partly refunded"]
+    links = {e.proto.label: e.proto.url for e in at.get("link_button")}
+    assert links == {"Terms": "https://prism.example/terms"}

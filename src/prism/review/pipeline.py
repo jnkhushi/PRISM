@@ -7,6 +7,8 @@ review continues with what completed; the gap is listed in the result. When no s
 there is no result at all: ``run_review`` raises ``ScannersFailedError``.
 """
 
+import codecs
+import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
@@ -19,6 +21,7 @@ from prism.review.models import (
     ScannerFinding,
     ScannerRun,
     ScannerStatus,
+    Severity,
     Stage,
     StageEvent,
     Toolchain,
@@ -31,8 +34,9 @@ from prism.review.scanners import (
     ScannerRunner,
     interpret,
     missing_tool,
+    unread_files,
 )
-from prism.review.source import ReviewSource
+from prism.review.source import ReviewSource, Snapshot
 from prism.review.verification import (
     CheckedVerification,
     Verifier,
@@ -41,7 +45,7 @@ from prism.review.verification import (
     priority,
 )
 
-ENGINE_VERSION = "0.5.0"
+ENGINE_VERSION = "0.7.0"
 
 NOT_CHECKED = (
     "Dependency vulnerabilities: PRISM has no dependency scanner yet.",
@@ -72,17 +76,38 @@ TITLES = {
     "AUTHN_AUTHZ": "Token accepted without checking its signature",
     "INSECURE_CONFIG": "TLS certificate checks weakened or off",
 }
-# Rules whose category title would overstate them (an import is not an injection).
+# Rules whose category title would overstate or misname them (an import is not an injection).
 RULE_TITLES = {
+    "bandit:B102": "Use of exec; check where the code comes from",
+    "bandit:B202": "Archive unpacked without checking the paths inside it",
+    "bandit:B304": "Weak cipher",
+    "bandit:B305": "Weak cipher mode",
+    "bandit:B307": "Use of eval; check where the expression comes from",
+    "bandit:B310": "URL opened with urllib; check who controls the address",
     "bandit:B403": "Import of the pickle module",
     "bandit:B404": "Import of the subprocess module",
+    "bandit:B413": "Import of the unmaintained PyCrypto library",
+    "bandit:B502": "Outdated TLS or SSL version",
+    "bandit:B503": "Outdated TLS or SSL version as a default",
+    "bandit:B504": "TLS version not set",
+    "bandit:B601": "Command run over SSH; check where it comes from",
     "bandit:B603": "Subprocess call without a shell; check where its input comes from",
+    "bandit:B604": "Function called with shell=True; check where the command comes from",
+    "bandit:B606": "Process started without a shell; check where its input comes from",
     "bandit:B607": "Process started with a partial executable path",
+    "bandit:B609": "Shell command with a wildcard",
+    "bandit:B610": "Django extra() query; check where its parts come from",
+    "bandit:B611": "Django RawSQL query; check where its parts come from",
 }
+# Bandit gives these LOW when the command is a fixed text.
+FIXED_COMMAND_RULES = frozenset({"bandit:B602", "bandit:B605"})
 
 
 def title_for(top: ScannerFinding) -> str:
-    specific = RULE_TITLES.get(f"{top.tool}:{top.rule_id}")
+    rule = f"{top.tool}:{top.rule_id}"
+    if rule in FIXED_COMMAND_RULES and top.severity is Severity.LOW:
+        return "Shell command with fixed text"
+    specific = RULE_TITLES.get(rule)
     return specific or TITLES.get(top.category, top.message[:80])
 
 
@@ -135,6 +160,11 @@ def _scan(
             )
             continue
         run, items = interpret(raw)
+        if run.status is ScannerStatus.SUCCEEDED and (
+            unread := unread_files(tool, raw.stdout, source.head)
+        ):
+            both = tuple(sorted({*run.unreadable, *unread}))
+            run = run.model_copy(update={"unreadable": both})
         items, dropped = _without_test_asserts(items)
         test_asserts += dropped
         if len(items) > MAX_FINDINGS_PER_TOOL:
@@ -188,7 +218,56 @@ def _most_important(
     return ranked[:MAX_FINDINGS_PER_TOOL]
 
 
-def _coverage_gaps(manifest: Manifest, runs: list[ScannerRun]) -> list[str]:
+_CODING = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")  # as in PEP 263
+_ONE_BYTE = ("ascii", "iso8859", "cp125", "koi8", "mac")
+
+
+def _misread(text: str) -> str | None:
+    """The encoding a Python file declares, when Python reads other code there than PRISM does.
+
+    PRISM reads files as UTF-8. Under another encoding, such as UTF-7, a comment can hide code.
+    """
+    for line in text.removeprefix("\ufeff").split("\n")[:2]:
+        if match := _CODING.match(line):
+            try:
+                codec = codecs.lookup(match.group(1)).name
+            except LookupError:
+                return None  # Python refuses such a file, and the scanners report it unread
+            if codec in ("utf-8", "utf-8-sig"):
+                return None
+            harmless = codec.startswith(_ONE_BYTE) and text.isascii()
+            return None if harmless else codec
+        if line.strip() and not line.lstrip().startswith("#"):
+            return None
+    return None
+
+
+def _paths(items: Sequence[str]) -> str:
+    more = len(items) - MAX_LISTED_PATHS
+    return ", ".join(items[:MAX_LISTED_PATHS]) + (f" and {more} more" if more > 0 else "")
+
+
+def _not_python(manifest: Manifest) -> tuple[str, ...]:
+    """Say how much of the change only the secret scan covers."""
+    read = [f for f in manifest.files if f.excluded_reason is None and f.status != "removed"]
+    others = [f.path for f in read if not f.is_python]
+    stubs = [f.path for f in read if f.path.endswith(".pyi")]
+    notes = (f"Bandit does not read type stubs: {_paths(stubs)}",) if stubs else ()
+    if not others:
+        return notes
+    if len(others) == len(read):
+        return (
+            "This pull request changes no Python file that PRISM could read, so the code rules had "
+            f"nothing to check. Only the secret scan covers: {_paths(others)}",
+        )
+    return (
+        *notes,
+        f"{len(others)} of {len(read)} changed files are not Python, so only the secret scan "
+        f"covers them: {_paths(others)}",
+    )
+
+
+def _coverage_gaps(manifest: Manifest, runs: list[ScannerRun], head: Snapshot) -> list[str]:
     """Changed files nobody checked properly. Each makes the review PARTIAL."""
     changed = {f.path for f in manifest.files}
     gaps = []
@@ -203,6 +282,13 @@ def _coverage_gaps(manifest: Manifest, runs: list[ScannerRun]) -> list[str]:
             )
         if run.status is ScannerStatus.SUCCEEDED and run.error:
             gaps.append(f"{run.tool}: {run.error}")
+    for file in manifest.files:
+        text = head.files.get(file.path) if file.is_python else None
+        if text is not None and (codec := _misread(text)):
+            gaps.append(
+                f"{file.path} declares the encoding {codec}, so its code may differ from what was "
+                "scanned and shown"
+            )
     for reason, text in (
         ("TOO_LARGE", "are too large to scan"),
         ("UNSAFE_PATH", "have names PRISM cannot store safely"),
@@ -216,7 +302,18 @@ def _coverage_gaps(manifest: Manifest, runs: list[ScannerRun]) -> list[str]:
 
 
 def _top(cluster: dedupe.Cluster) -> ScannerFinding:
-    return max(cluster.members, key=lambda m: (m.severity.rank, m.confidence.rank))
+    """The result that names the finding. An import only does so when nothing else is as serious."""
+    return max(
+        cluster.members,
+        key=lambda m: (m.severity.rank, not dedupe.is_import_note(m), m.confidence.rank),
+    )
+
+
+def _messages(cluster: dedupe.Cluster) -> tuple[str, ...]:
+    """What the tools said. An import may be far away, so its line is given, too."""
+    said = [m.message for m in cluster.members]
+    said += [f"Line {m.start_line}: {m.message}" for m in cluster.imports]
+    return tuple(dict.fromkeys(said))
 
 
 def _verify(
@@ -306,7 +403,7 @@ def run_review(
         events.emit(Stage.SCANNING, "FAILED", failure.statuses)
         raise failure
     partial_reasons = [f"{r.tool}: {r.status.value} ({r.error})" for r in failed]
-    partial_reasons += [redactor.text(gap) for gap in _coverage_gaps(manifest, runs)]
+    partial_reasons += [redactor.text(gap) for gap in _coverage_gaps(manifest, runs, source.head)]
     events.emit(
         Stage.SCANNING,
         "PARTIAL" if partial_reasons else "DONE",
@@ -337,6 +434,7 @@ def run_review(
     events.emit(Stage.DEDUPLICATION, "STARTED")
     valid_items = [item for item, result in checked if result.valid]
     clusters = dedupe.deduplicate(valid_items, source.head, added, redactor)
+    clusters = dedupe.fold_imports(clusters, source.head)
     # Findings that failed the evidence gate are never merged into valid ones.
     failed_clusters = [
         dedupe.Cluster(
@@ -405,8 +503,10 @@ def run_review(
             start_line=cluster.start_line,
             end_line=cluster.end_line,
             introduced=cluster.introduced,
-            sources=tuple(sorted({f"{m.tool}:{m.rule_id}" for m in cluster.members})),
-            messages=tuple(dict.fromkeys(m.message for m in cluster.members)),
+            sources=tuple(
+                sorted({f"{m.tool}:{m.rule_id}" for m in cluster.members + cluster.imports})
+            ),
+            messages=_messages(cluster),
             evidence=ev,
             status=verdict.status,
             status_reason=verdict.reason,
@@ -418,7 +518,12 @@ def run_review(
 
     events.emit(Stage.REPORTING, "STARTED")
     if not manifest.within_limits:
-        partial_reasons.append("pull request exceeds the size limits")
+        changed = manifest.total_additions + manifest.total_deletions
+        partial_reasons.append(
+            f"pull request exceeds the size limits: {len(manifest.files)} files and {changed} "
+            f"changed lines; the limits are {manifest.limits['max_files']} and "
+            f"{manifest.limits['max_changed_lines']}"
+        )
     result = ReviewResult(
         pr=source.pr,
         # Diffs are source code and may hold secrets; nothing after this stage needs them.
@@ -431,7 +536,8 @@ def run_review(
         events=(),
         is_partial=bool(partial_reasons),
         partial_reasons=tuple(partial_reasons),
-        not_checked=NOT_CHECKED
+        not_checked=tuple(redactor.text(note) for note in _not_python(manifest))
+        + NOT_CHECKED
         + ((NO_VERIFIER,) if verifier is None else ())
         + (NOT_CHECKED_GITHUB if source.pr.source == "GITHUB" else ())
         + (

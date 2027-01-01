@@ -56,7 +56,6 @@ from prism.github.app_auth import (
     InstallationToken,
     create_app_jwt,
     end_installation_token,
-    mint_installation_token,
     missing_permissions,
 )
 from prism.github.fetch import fetch_pull_source
@@ -66,7 +65,14 @@ from prism.review.models import ReviewResult, ScannerRun, StageEvent, Toolchain
 from prism.review.pipeline import ScannersFailedError, run_review
 from prism.review.scanners import DockerScannerRunner, RecordedScannerRunner, ScannerRunner
 from prism.review.source import ReviewSource, SourceError, load_fixture
+from prism.worker.automatic import (
+    LONGEST_RETRY_DELAY,
+    OUTAGE_GIVE_UP_AFTER,
+    report_sign_in_failure,
+    start_due_reviews,
+)
 from prism.worker.maintenance import Housekeeping
+from prism.worker.sign_in import installation_token, note_sign_in
 
 log = logging.getLogger("prism.worker")
 
@@ -94,6 +100,10 @@ class RetryLaterError(Exception):
         super().__init__(reason)
         self.at = at
         self.free = free  # does not use up an attempt (waiting for a rate limit)
+
+
+class AppSignInError(Exception):
+    """PRISM's own key is refused or unusable. No fault of the review, so it waits for a new one."""
 
 
 def github_http() -> httpx.Client:
@@ -195,8 +205,12 @@ def claim_job(session: Session, worker_id: str, lease: timedelta) -> uuid.UUID |
             session.rollback()
             return None
         if job.attempts >= job.max_attempts:
-            job.state = "DEAD"
-            _fail_audit(session, job.audit_id, "the worker stopped during every attempt")
+            cancelled = session.scalar(select(Audit.status).where(Audit.id == job.audit_id))
+            if cancelled == "CANCELLED":  # the worker stopped before it noticed
+                job.state = "DONE"
+            else:
+                job.state = "DEAD"
+                _fail_audit(session, job.audit_id, "the worker stopped during every attempt")
             session.commit()
             continue
         job.state = "RUNNING"
@@ -334,10 +348,11 @@ def load_github_source(
         ids = (installation.github_installation_id, repo.github_repo_id)
     if not settings.github_app_ready:
         raise SourceError("the PRISM GitHub App is not configured on this server")
-    return _read_pull_request(settings, http, ids, full_name, number, pinned, on_progress)
+    return _read_pull_request(factory, settings, http, ids, full_name, number, pinned, on_progress)
 
 
 def _read_pull_request(
+    factory: sessionmaker[Session],
     settings: Settings,
     http: httpx.Client,
     ids: tuple[int, int],
@@ -348,14 +363,7 @@ def _read_pull_request(
 ) -> ReviewSource:
     """``ids`` are GitHub's for the installation and the repository, ``pinned`` base and head."""
     try:
-        token = mint_installation_token(
-            http,
-            GitHubAppCredentials.from_settings(settings),
-            ids[0],
-            [ids[1]],
-            api_url=settings.github_api_url,
-            api_version=settings.github_api_version,
-        )
+        token = installation_token(factory, settings, http, ids[0], ids[1])
     except GitHubAppAuthError as exc:
         raise _token_problem(exc, settings, http, ids[0]) from None
     try:
@@ -396,7 +404,7 @@ def _rate_limited(until: datetime | None) -> RetryLaterError:
 
 def _token_problem(
     exc: GitHubAppAuthError, settings: Settings, http: httpx.Client, installation_id: int
-) -> SourceError | RetryLaterError:
+) -> SourceError | RetryLaterError | AppSignInError:
     """What to do and say when GitHub gave no usable token."""
     match exc.code:
         case "rate_limited":
@@ -412,8 +420,8 @@ def _token_problem(
                 "was read"
             )
         case "credentials":
-            log.error("GitHub App sign-in failed: %s", exc)
-            return SourceError("PRISM could not sign in to GitHub as its App")
+            report_sign_in_failure(exc)
+            return AppSignInError("PRISM could not sign in to GitHub as its App")
         case "malformed":
             log.error("GitHub App sign-in failed: %s", exc)
             return SourceError("GitHub returned data PRISM does not understand")
@@ -488,6 +496,12 @@ def process_job(
         except RetryLaterError as exc:
             with claim.session() as (session, job, audit):
                 _requeue(session, job, audit, str(exc), exc.at, free=exc.free)
+        except AppSignInError as exc:
+            with claim.session() as (session, job, audit):
+                # As long again as it has lasted, like the automatic reviews.
+                wait = min(max(utcnow() - audit.created_at, RETRY_DELAY), LONGEST_RETRY_DELAY)
+                at = utcnow() + wait
+                _requeue(session, job, audit, str(exc), at, free=True, longest=OUTAGE_GIVE_UP_AFTER)
         except ScannersFailedError as exc:
             # The customer cannot fix this, so the person running PRISM has to see it.
             log.error("review job %s: no scanner finished (%s)", job_id, exc.statuses)
@@ -508,12 +522,19 @@ def process_job(
 
 
 def _requeue(
-    session: Session, job: Job, audit: Audit, reason: str, at: datetime | None, *, free: bool
+    session: Session,
+    job: Job,
+    audit: Audit,
+    reason: str,
+    at: datetime | None,
+    *,
+    free: bool,
+    longest: timedelta = MAX_QUEUE_TIME,
 ) -> None:
     """Try again later, or give up once the attempts or the waiting time are used up."""
     if free:
         job.max_attempts += 1
-    too_old = utcnow() - audit.created_at > MAX_QUEUE_TIME
+    too_old = utcnow() - audit.created_at > longest
     if job.attempts >= job.max_attempts or too_old:
         job.state = "DEAD"
         _fail_audit(session, audit.id, reason)
@@ -587,11 +608,26 @@ def run_until_idle(
     """
     done = 0
     lease = lease_for(settings)
-    while stop is None or not stop.is_set():
+
+    def stopping() -> bool:
+        return stop is not None and stop.is_set()
+
+    def alive() -> bool:
+        if stopping():
+            return False  # a worker that is going away must not look alive
         beat(factory, worker_id)
+        return not stopping()  # asked to stop in the meantime
+
+    while alive():
+        # Before each review, so that a push is noticed in a busy queue, too.
+        settled = start_due_reviews(factory, settings, http_factory, alive)
+        if stopping():  # asking GitHub can take minutes
+            return done
         with factory() as session:
             job_id = claim_job(session, worker_id, lease)
         if job_id is None:
+            if settled:
+                continue
             return done
         process_job(factory, job_id, settings, runner_factory, http_factory)
         done += 1
@@ -611,6 +647,16 @@ def beat(factory: sessionmaker[Session], worker_id: str) -> None:
         session.commit()
 
 
+def _note_unusable_key(settings: Settings, exc: GitHubAppAuthError) -> None:
+    """Let the health address say why there is no worker. Does nothing else in the database."""
+    try:
+        engine = make_engine(settings.database_url.get_secret_value())
+        note_sign_in(sessionmaker(engine), exc.problem)
+        engine.dispose()
+    except Exception as error:
+        log.warning("the reason was not saved for the health address: %s", type(error).__name__)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="prism-worker")
     parser.add_argument("--once", action="store_true", help="exit when no job is waiting")
@@ -624,6 +670,7 @@ def main(argv: list[str] | None = None) -> int:
             create_app_jwt(GitHubAppCredentials.from_settings(settings))
         except GitHubAppAuthError as exc:
             log.error("worker not started: %s", exc)
+            _note_unusable_key(settings, exc)
             return 1
     engine = make_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     factory = sessionmaker(engine, expire_on_commit=False)

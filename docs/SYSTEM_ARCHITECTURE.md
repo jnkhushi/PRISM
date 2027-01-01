@@ -216,6 +216,7 @@ scanners-image/   Dockerfile for prism-scanners (pinned versions)
 |---|---|---|---|
 | F1 | Worker crashes mid-audit | Lease expires (no heartbeat 60 s) | Reaper marks job dead; audit re-queued **once** from last persisted stage; second failure → `FAILED` |
 | F2 | GitHub 401/403/404/422 (access revoked, permission missing, App suspended, PR deleted) | HTTP status; for a refused token, the installation's own record | `FAILED` with its own reason, never called a network problem; no retry |
+| F2a | PRISM's own App key is missing, unreadable or refused (401 for the App) | No usable token request, or HTTP 401 to it | Waits without using up an attempt. Tried again after 30 s for a queued review and a minute for an automatic one, then ever later, at most 15 min apart. Goes on by itself once the key works; `FAILED` after 3 days. An error in the worker's log and `/api/health/github` tell the operator |
 | F3 | GitHub rate limit (403/429) | Headers, or GitHub's message when they are absent | Wait until GitHub's reset time without using up an attempt; `FAILED` after 6 h in the queue |
 | F4 | PR too large | File/line count after fetch | Refuse, or scanners-only mode (per NFR-PERF-3) |
 | F5 | Scanner timeout / crash / malformed JSON | Exit code, timeout, parse error | That scanner marked `FAILED`; audit continues; report lists gap. If all fail: one more attempt, then `FAILED` without a report |
@@ -291,7 +292,7 @@ Conflicts are resolved by explicit rules, and every override is recorded on the 
 ### Q5. How are line numbers mapped accurately to GitHub diffs?
 
 - **Canonical coordinate system:** `(path_at_head, line_number_at_head)` — 1-based, in the file content fetched at the pinned `head_sha`. All tools (scanners run on the head snapshot, agent tools read the head snapshot) use this.
-- **Normalisation:** files are read as bytes, decoded UTF-8 with replacement, and line splitting uses `\n` after normalising `\r\n` → `\n` (GitHub counts lines the same way). Files with no trailing newline handled explicitly. Binary files skipped.
+- **Normalisation:** files are read as bytes, decoded UTF-8 with replacement, and line splitting uses `\n` after normalising `\r\n` and a lone `\r` → `\n`, which is how Python and the scanners number lines. (In a file with a lone `\r`, GitHub may show a lower line number.) Files with no trailing newline handled explicitly. Binary files skipped.
 - **DiffMap:** from the PR files endpoint (`patch` field, unified diff) we parse each hunk header `@@ -a,b +c,d @@` and walk lines (`+`, `-`, ` `) to compute:
   - `added_lines[path]` — head line numbers added by the PR;
   - `commentable_lines[path]` — head line numbers that appear in the diff (added or context), i.e. valid for inline review comments with `side: RIGHT`;

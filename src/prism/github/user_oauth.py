@@ -41,12 +41,20 @@ KNOWN_OAUTH_ERRORS = frozenset(
 )
 
 
+# GitHub gave no real answer. The same request may work in a minute, so nobody is signed out for it.
+TEMPORARY = frozenset({"unreachable", "server"})
+
+
 class GitHubOAuthError(Exception):
     """Sign-in with GitHub failed. ``code`` is a short, fixed, non-secret reason."""
 
     def __init__(self, message: str, *, code: str) -> None:
         super().__init__(message)
         self.code = code
+
+    @property
+    def temporary(self) -> bool:
+        return self.code in TEMPORARY
 
 
 @dataclass(frozen=True)
@@ -219,6 +227,10 @@ def _token_request(
             f"Could not reach GitHub for a token ({type(exc).__name__})", code="unreachable"
         ) from None
 
+    if response.status_code == 429 or response.status_code >= 500:
+        raise GitHubOAuthError(
+            f"GitHub could not answer the sign-in (HTTP {response.status_code})", code="server"
+        )
     body = _json_object(response)
     error = body.get("error")
     if response.status_code != 200 or error is not None:
